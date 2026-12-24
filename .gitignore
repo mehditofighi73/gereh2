@@ -1,0 +1,14 @@
+node_modules/
+build/
+dist/
+coverage/
+.DS_Store
+*.log
+.env*
+!.env.example
+*.p12
+*.pfx
+*.pkcs12
+*.jks
+*.keystore
+android/

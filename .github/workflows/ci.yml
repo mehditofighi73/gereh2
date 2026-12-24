@@ -1,0 +1,80 @@
+name: CI
+on:
+  push:
+    branches: [main, "work/**"]
+  pull_request:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Validate the committed maze campaign
+        run: |
+          npm run levels:check
+          node tools/check-uniqueness.mjs --strict --chapters=8,9,10 --node-cap=5000000
+      - name: Install PWA icon generation dependencies
+        run: python3 -m pip install --user Pillow CairoSVG
+      - name: Generate PWA icons
+        run: python3 scripts/generate-android-icons.py --pwa-only
+      - name: Audit production dependencies
+        run: npm audit --omit=dev
+      - run: npm test
+      - run: npm run build
+      - name: Verify offline web shell
+        run: test -f dist/manifest.webmanifest && test -f dist/assets/icon.svg && test -f dist/assets/icon-192.png && test -f dist/assets/icon-512.png && test -f dist/sw.js
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: android-actions/setup-android@v4
+      - name: Install Android SDK packages
+        run: sdkmanager "platforms;android-36" "build-tools;36.0.0"
+      - run: npx cap add android
+      - run: npx cap sync android
+      - name: Derive Android validation version from app metadata
+        run: |
+          node --input-type=module <<'NODE'
+          import { appendFileSync } from 'node:fs';
+          import { VERSION } from './src/version.js';
+          import { getAndroidVersionMetadata } from './scripts/android-version.mjs';
+          const metadata = getAndroidVersionMetadata(VERSION);
+          appendFileSync(process.env.GITHUB_ENV, 'GEREH_VERSION_NAME=' + metadata.versionName + '\nGEREH_VERSION_CODE=' + metadata.versionCode + '\n');
+          NODE
+      - name: Validate release Gradle init script
+        env:
+          GEREH_KEYSTORE_FILE: ${{ runner.temp }}/gereh-ci-dummy.p12
+          GEREH_KEYSTORE_PASSWORD: ci-only
+          GEREH_KEY_ALIAS: ci-only
+          GEREH_KEY_PASSWORD: ci-only
+        run: cd android && ./gradlew -I ../scripts/release-signing.init.gradle help
+
+  mobile-browser:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Install browser test runner without changing project dependencies
+        run: npm install --no-save --package-lock=false @playwright/test
+      - name: Install Chromium
+        run: npx playwright install --with-deps chromium
+      - name: Run mobile touch regression tests
+        run: npx playwright test
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: gereh-mobile-browser-evidence
+          path: test-results/
+          if-no-files-found: ignore
+          retention-days: 7

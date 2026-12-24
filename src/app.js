@@ -1,0 +1,1341 @@
+import { LEVELS, CHAPTERS } from './data/levels.js';
+import { normalizeLevel } from './core/level.js';
+import { generateLevel } from './core/generator.js';
+import { createBonusLevel } from './core/bonus.js';
+import { resolveHint } from './core/hint.js';
+import { launchBonusGame } from './core/bonus-launch.js';
+import { getDailyDifficultyProfile } from './core/adaptive.js';
+import { hashString } from './core/rng.js';
+import {
+  createState,
+  pressCell,
+  dragTo,
+  endStroke,
+  undo,
+  redo,
+  resetStrands,
+  isColorComplete,
+  reopenStroke,
+  applyStrandCompletion,
+} from './core/state.js';
+import { interpolateCellPath } from './core/drag-path.js';
+import { checkSolved } from './core/validate.js';
+import { createRenderer } from './render/renderer.js';
+import { getActiveTheme } from './render/theme.js';
+import { createI18n } from './i18n.js';
+import { refreshSettingsLanguage } from './ui/settings-language.js';
+import { createStore } from './store.js';
+import { createAudio } from './audio.js';
+import { VERSION } from './version.js';
+import { fetchLatestAndroidRelease, findLatestAndroidAsset, compareVersions } from './core/release-update.js';
+import { triggerHaptic, isNative, shareTextFile, GerehUpdater } from './native.js';
+import { exportBackupFile, downloadTextFile, isShareCancelled } from './backup-export.js';
+import { actionTrigger } from './ui/action-target.js';
+import { pickKnowledgeQuestion, getKnowledgeCategoryProgress } from './core/knowledge-quiz.js';
+import KNOWLEDGE_DATA from './data/knowledge-questions.json' with { type: 'json' };
+
+const el = (id) => document.getElementById(id);
+
+const AVATAR_GLYPHS = Object.freeze({
+  default: '♙',
+  'avatar-rosette': '✺',
+  'avatar-master': '✦',
+  'avatar-wave': '≋',
+  'avatar-observer': '◉',
+  'avatar-throne': '♛',
+});
+
+export function createApp() {
+  const store = createStore();
+  const i18n = createI18n(store);
+  const audio = createAudio(store);
+
+  const canvas = el('board');
+  const boardWrap = el('board-wrap');
+  const modal = el('modal');
+  const modalBody = el('modal-body');
+  const toast = el('board-toast');
+
+  const renderer = createRenderer(canvas);
+
+  let level = null;
+  let state = null;
+  let mode = 'campaign';
+  let levelIndex = 0;
+  let raf = null;
+  let lastFrame = 0;
+  let startedAt = 0;
+  let elapsed = 0;
+  let timerId = null;
+  let hint = null;
+  let dragging = false;
+  let lastErrorAt = 0;
+  let currentChapter = 1;
+  let won = false;
+  let knowledgeHintUsed = false;
+  let activeKnowledgeQuestion = null;
+  let activeKnowledgeCategory = null;
+  let knowledgeDeadline = 0;
+
+  /* ── helpers ─────────────────────────────────────── */
+  const t = (key, vars) => i18n.t(key, vars);
+
+  function showScreen(name) {
+    document.querySelectorAll('.screen').forEach((s) => {
+      s.classList.toggle('is-active', s.dataset.screen === name);
+    });
+    if (name === 'game') {
+      resizeBoard();
+      startLoop();
+    } else {
+      stopLoop();
+    }
+  }
+
+  function haptic(kind) {
+    if (store.getSetting('haptics', true)) triggerHaptic(kind);
+  }
+
+  function toastMessage(key, vars) {
+    toast.textContent = t(key, vars);
+    toast.hidden = false;
+    toast.style.animation = 'none';
+    void toast.offsetWidth;
+    toast.style.animation = '';
+    clearTimeout(toastMessage._timer);
+    toastMessage._timer = setTimeout(() => {
+      toast.hidden = true;
+    }, 1700);
+  }
+
+  function openModal(html) {
+    modalBody.innerHTML = html;
+    modal.hidden = false;
+    modalBody.querySelectorAll('[data-close]').forEach((b) => b.addEventListener('click', closeModal));
+  }
+
+  function closeModal() {
+    if (timerId) clearInterval(timerId);
+    timerId = null;
+    knowledgeDeadline = 0;
+    activeKnowledgeQuestion = null;
+    activeKnowledgeCategory = null;
+    modal.hidden = true;
+    modalBody.innerHTML = '';
+  }
+
+  modal.querySelector('.modal__scrim').addEventListener('click', closeModal);
+  modal.querySelector('.modal__close').addEventListener('click', closeModal);
+
+  /* ── menu ────────────────────────────────────────── */
+  function renderMenu() {
+    const totals = store.totals(LEVELS.length);
+    const streak = store.dailyStreak();
+    const stats = el('menu-stats');
+    const achievements = store.achievementSummary();
+    const xp = el('menu-xp');
+    if (xp) xp.textContent = `${i18n.num(achievements.xp)} XP`;
+    const profile = store.playerProfile();
+    const cosmetics = store.getCosmetics();
+    const levelLabel = el('menu-level');
+    const avatar = el('menu-avatar');
+    if (levelLabel) levelLabel.textContent = t('profile.level', { level: i18n.num(profile.level) });
+    if (avatar) avatar.textContent = AVATAR_GLYPHS[cosmetics.avatar] || AVATAR_GLYPHS.default;
+    stats.innerHTML = `
+      <span><b>${i18n.num(totals.done)}</b>/${i18n.num(totals.total)}</span>
+      <span><b>${i18n.num(totals.stars)}</b> ★</span>
+      ${streak ? `<span><b>${i18n.num(streak)}</b> ${t('menu.statStreak', { days: '' }).replace(/\{days\}/, '').trim()}</span>` : ''}
+      <span><b>${i18n.num(achievements.unlocked.length)}</b> ${i18n.lang === 'fa' ? 'نشان' : 'badges'}</span>
+    `;
+  }
+
+  function nextLevelIndex() {
+    for (let i = 0; i < LEVELS.length; i++) {
+      if (!store.isLevelDone(LEVELS[i].id)) return i;
+    }
+    return LEVELS.length - 1;
+  }
+
+  /* ── level select ────────────────────────────────── */
+  function renderLevels(chapterId = currentChapter) {
+    currentChapter = chapterId;
+    const tabs = el('chapter-tabs');
+    tabs.innerHTML = '';
+    CHAPTERS.forEach((ch) => {
+      const chip = document.createElement('button');
+      chip.type = 'button';
+      chip.className = `chip chapter-chip chapter-chip--${ch.id}` + (ch.id === chapterId ? ' is-active' : '');
+      chip.textContent = t(`chapter.${ch.id}.name`, ch.name);
+      chip.addEventListener('click', () => renderLevels(ch.id));
+      tabs.appendChild(chip);
+    });
+
+    const chapter = CHAPTERS.find((c) => c.id === chapterId) || CHAPTERS[0];
+    el('chapter-note').textContent = t(`chapter.${chapter.id}.blurb`, chapter.blurb);
+
+    const grid = el('level-grid');
+    grid.className = `level-grid level-grid--chapter-${chapter.id}`;
+    grid.innerHTML = '';
+    LEVELS.forEach((def, i) => {
+      if (def.chapter !== chapterId) return;
+      const cell = document.createElement('button');
+      cell.type = 'button';
+      const done = store.isLevelDone(def.id);
+      const firstOfChapter = LEVELS[i - 1] && LEVELS[i - 1].chapter !== def.chapter;
+      const unlocked = firstOfChapter || i === 0 || store.isLevelDone(LEVELS[i - 1].id);
+      cell.className = 'level-cell' + (done ? ' is-done' : '') + (unlocked ? '' : ' is-locked');
+      const pips = Array.from({ length: 5 }, (_, k) => `<i class="${k < def.difficulty ? 'on' : ''}"></i>`).join('');
+      cell.innerHTML = `<span class="level-cell__pips">${pips}</span><span>${i18n.num(i + 1)}</span>${
+        done ? `<span class="level-cell__stars">${'★'.repeat(store.levelResult(def.id)?.stars || 1)}</span>` : ''
+      }`;
+      cell.title = t(`level.${def.id}.name`, def.name);
+      cell.addEventListener('click', () => {
+        if (!unlocked) {
+          toastMessage('levels.locked');
+          return;
+        }
+        startLevel(i, 'campaign');
+      });
+      grid.appendChild(cell);
+    });
+  }
+
+  /* ── game ────────────────────────────────────────── */
+  function startLevel(index, kind = 'campaign', customDef = null) {
+    const def = customDef || LEVELS[index];
+    if (!def) return;
+    levelIndex = index;
+    mode = kind;
+    level = normalizeLevel(def);
+    state = createState(level);
+    won = false;
+    hint = null;
+    knowledgeHintUsed = false;
+    updateKnowledgeButton();
+    elapsed = 0;
+    startedAt = 0;
+
+    el('game-name').textContent = t(`level.${def.id}.name`, def.name);
+    const chapterMeta = CHAPTERS.find((c) => c.id === def.chapter);
+    const chapterName = chapterMeta ? t(`chapter.${chapterMeta.id}.name`, chapterMeta.name) : '';
+    const dailyTier = kind === 'daily' && def.adaptiveTier
+      ? ` · ${t('adaptive.tier.' + def.adaptiveTier)}`
+      : '';
+    const gameMeta = chapterName
+      ? `${chapterName} · ${t('game.colours', { n: i18n.num(level.colors) })}`
+      : t('game.colours', { n: i18n.num(level.colors) });
+    el('game-meta').textContent = gameMeta + dailyTier;
+    updateHud();
+    showScreen('game');
+    resizeBoard();
+  }
+
+  function updateHud() {
+    if (!state) return;
+    el('game-time').textContent = formatTime(elapsed);
+    el('game-moves').textContent = i18n.num(state.moves);
+    const undoBtn = document.querySelector('[data-action="undo"]');
+    const redoBtn = document.querySelector('[data-action="redo"]');
+    if (undoBtn) undoBtn.disabled = state.history.length === 0;
+    if (redoBtn) redoBtn.disabled = state.future.length === 0;
+  }
+
+  function formatTime(ms) {
+    const total = Math.floor(ms / 1000);
+    const m = Math.floor(total / 60);
+    const s = total % 60;
+    const str = m + ':' + String(s).padStart(2, '0');
+    return i18n.lang === 'fa' ? str.replace(/[0-9]/g, (d) => '۰۱۲۳۴۵۶۷۸۹'[Number(d)]) : str;
+  }
+
+  function activeRendererTheme() {
+    return getActiveTheme(store.getSetting('theme', 'dark'), store.getCosmetics().theme);
+  }
+
+  function resizeBoard() {
+    if (!level) return;
+    renderer.resize(level);
+  }
+
+  function startLoop() {
+    if (raf) return;
+    lastFrame = performance.now();
+    const frame = (now) => {
+      const dt = Math.min(0.05, (now - lastFrame) / 1000);
+      lastFrame = now;
+      if (state) {
+        if (startedAt && !won) elapsed = now - startedAt;
+        updateHud();
+        const cosmetics = store.getCosmetics();
+        renderer.draw(state, activeRendererTheme(), {
+          time: now,
+          dt,
+          hint,
+          ornament: cosmetics.ornament,
+          symbols: store.getSetting('symbols', true),
+        });
+        if (hint && performance.now() > hint.until) hint = null;
+      }
+      raf = requestAnimationFrame(frame);
+    };
+    raf = requestAnimationFrame(frame);
+  }
+
+  function stopLoop() {
+    if (raf) cancelAnimationFrame(raf);
+    raf = null;
+  }
+
+  /* ── input ───────────────────────────────────────── */
+  function cellFromEvent(event) {
+    const rect = canvas.getBoundingClientRect();
+    const px = event.clientX - rect.left;
+    const py = event.clientY - rect.top;
+    return renderer.cellAt(px, py);
+  }
+
+  let lastDragCell = -1;
+
+  canvas.addEventListener('pointerdown', (event) => {
+    if (!state || won) return;
+    audio.resume();
+    canvas.setPointerCapture(event.pointerId);
+    const cell = cellFromEvent(event);
+    const res = pressCell(state, cell);
+    if (!res.ok) {
+      if (res.reason === 'wall') toastMessage('toast.wall');
+      else if (res.reason === 'empty') toastMessage('toast.start');
+      playError();
+      return;
+    }
+    dragging = true;
+    const prefill = state.prefill[res.color];
+    lastDragCell = prefill?.length ? prefill[prefill.length - 1] : cell;
+    if (!startedAt) startedAt = performance.now();
+  });
+
+  function showDragError(res) {
+    if (res.reason === 'foreign-dot') toastMessage('toast.foreign');
+    else if (res.reason === 'wall') toastMessage('toast.wall');
+    else if (res.reason === 'complete') toastMessage('toast.locked');
+    else playError();
+  }
+
+  canvas.addEventListener('pointermove', (event) => {
+    if (!dragging || !state || !state.pending) return;
+    const samples = typeof event.getCoalescedEvents === 'function'
+      ? event.getCoalescedEvents()
+      : [];
+    const points = samples.length ? [...samples, event] : [event];
+    for (const sample of points) {
+      const target = cellFromEvent(sample);
+      if (target < 0 || lastDragCell < 0) continue;
+      const path = interpolateCellPath(lastDragCell, target, state.w);
+      let blocked = false;
+      for (const cell of path) {
+        const color = state.pending.color;
+        const wasSealed = state.sealed;
+        reopenStroke(state, cell);
+        const res = dragTo(state, cell);
+        if (!res.ok) {
+          if (res.reason === 'wall') {
+            if (!wasSealed && state.sealed) toastMessage('toast.wall');
+            // Keep the pointer's actual position so the next sample can move
+            // around the obstacle without requiring the player to lift.
+            lastDragCell = cell;
+          } else {
+            showDragError(res);
+          }
+          blocked = true;
+          break;
+        }
+        lastDragCell = cell;
+        if (!res.noop) {
+          audio.place(color);
+          if (isColorComplete(state, color)) audio.close();
+          haptic('light');
+          afterMove();
+          if (won) break;
+        }
+      }
+      if (won) break;
+      if (blocked) continue;
+    }
+  });
+
+  const stopDrag = () => {
+    if (!state) return;
+    dragging = false;
+    lastDragCell = -1;
+    endStroke(state);
+  };
+  canvas.addEventListener('pointerup', stopDrag);
+  canvas.addEventListener('pointercancel', stopDrag);
+  canvas.addEventListener('pointerleave', stopDrag);
+
+  function playError() {
+    const now = performance.now();
+    if (now - lastErrorAt < 220) return;
+    lastErrorAt = now;
+    audio.error();
+    haptic('error');
+  }
+
+  function afterMove() {
+    if (!state) return;
+    const result = checkSolved(state);
+    if (result.solved && !won) {
+      win();
+      return;
+    }
+    const allFilled = result.empty.length === 0;
+    if (allFilled && result.incomplete.length) toastMessage('toast.full');
+    updateHud();
+  }
+
+  /* ── win ─────────────────────────────────────────── */
+  function par() {
+    if (!level) return 1;
+    let total = 0;
+    for (let c = 0; c < level.colors; c++) {
+      total += level.solution[c].length - (level.prefill[c] || []).length;
+    }
+    return Math.max(1, total);
+  }
+
+  function starsFor(moves) {
+    const p = par();
+    if (moves <= p + 2) return 3;
+    if (moves <= Math.round(p * 1.35)) return 2;
+    return 1;
+  }
+
+  function win() {
+    won = true;
+    dragging = false;
+    endStroke(state);
+    elapsed = startedAt ? performance.now() - startedAt : 0;
+    audio.win();
+    haptic('success');
+    renderer.spawnParticles(state);
+
+    const profileBefore = store.playerProfile();
+    const stars = starsFor(state.moves);
+    const def = LEVELS[levelIndex];
+    let newBest = false;
+    if (mode === 'campaign' && def) {
+      const res = store.recordLevel(def.id, { time: elapsed, moves: state.moves, stars, par: par(), difficulty: level.difficulty, chapter: def.chapter });
+      newBest = res.newBest;
+    } else if (mode === 'daily') {
+      const key = dailyKey();
+      const prev = store.dailyResult(key);
+      const better = !prev || prev.time == null || elapsed < prev.time;
+      store.recordDaily(key, { done: true, time: elapsed, moves: state.moves });
+      newBest = better;
+    }
+
+    let bestTime = elapsed;
+    if (mode === 'campaign' && def) {
+      bestTime = store.levelResult(def.id)?.bestTime ?? elapsed;
+    } else if (mode === 'bonus') {
+      const result = store.recordBonus({ time: elapsed, moves: state.moves, stars });
+      newBest = result.newBest;
+      bestTime = result.record.bestTime ?? elapsed;
+    }
+    const profileAfter = store.playerProfile();
+    const xpEarned = Math.max(0, profileAfter.xp - profileBefore.xp);
+    const leveledUp = profileAfter.level > profileBefore.level;
+    const newlyUnlocked = profileAfter.rewards.filter((reward) => reward.unlocked && !profileBefore.unlockedRewards.includes(reward.id));
+    const unlockedText = newlyUnlocked.map((reward) => i18n.lang === 'fa' ? reward.fa : reward.en).join('، ');
+
+    setTimeout(() => {
+      const isLast = mode === 'campaign' && levelIndex >= LEVELS.length - 1;
+      const isBonus = mode === 'bonus';
+      openModal(`
+        <h3>${t(isBonus ? 'bonus.winTitle' : 'win.title')}</h3>
+        <p>${t(isBonus ? 'bonus.winSub' : 'win.sub')}</p>
+        <div class="win-stars">${'★'.repeat(stars)}${'☆'.repeat(3 - stars)}</div>
+        <div class="win-grid">
+          <div><b>${formatTime(elapsed)}</b><span>${t('win.time')}</span></div>
+          <div><b>${i18n.num(state.moves)}</b><span>${t('win.moves')}</span></div>
+          <div><b>${formatTime(bestTime)}</b><span>${t('win.best')}</span></div>
+        </div>
+        ${newBest ? `<p style="color:var(--gold)">${t('win.newbest')}</p>` : ''}
+        ${xpEarned ? `<p class="win-xp">+${i18n.num(xpEarned)} XP · ${t('win.xpEarned')}</p>` : ''}
+        ${leveledUp ? `<p class="win-levelup">${t('win.levelUp', { level: i18n.num(profileAfter.level) })}</p>` : ''}
+        ${newlyUnlocked.length ? `<p class="win-unlock">${t('win.rewardUnlocked')}: ${unlockedText}</p>` : ''}
+        <div class="modal__actions">
+          <button class="btn" data-act="${isBonus ? 'profile' : 'levels'}">${t(isBonus ? 'bonus.backProfile' : 'win.levels')}</button>
+          <button class="btn" data-act="retry">${t('win.retry')}</button>
+          ${
+            isLast || isBonus || mode === 'daily'
+              ? ''
+              : `<button class="btn btn--primary" data-act="next">${t('win.next')}</button>`
+          }
+        </div>
+      `);
+      const levelsAction = modalBody.querySelector('[data-act="levels"]');
+      if (levelsAction) {
+        levelsAction.addEventListener('click', () => {
+          closeModal();
+          renderLevels();
+          showScreen('levels');
+        });
+      }
+      const profileAction = modalBody.querySelector('[data-act="profile"]');
+      if (profileAction) {
+        profileAction.addEventListener('click', () => {
+          closeModal();
+          renderMenu();
+          showScreen('menu');
+          openProfile();
+        });
+      }
+      modalBody.querySelector('[data-act="retry"]').addEventListener('click', () => {
+        closeModal();
+        restart();
+      });
+      const nextBtn = modalBody.querySelector('[data-act="next"]');
+      if (nextBtn) {
+        nextBtn.addEventListener('click', () => {
+          closeModal();
+          if (mode === 'daily') {
+            showScreen('menu');
+            renderMenu();
+          } else {
+            startLevel(levelIndex + 1, 'campaign');
+          }
+        });
+      }
+    }, 700);
+  }
+
+  function restart() {
+    if (!level) return;
+    state = createState(level);
+    won = false;
+    hint = null;
+    elapsed = 0;
+    startedAt = 0;
+    updateHud();
+  }
+
+  /* ── tools ───────────────────────────────────────── */
+  function doUndo() {
+    if (!state) return;
+    if (undo(state)) {
+      audio.undo();
+      updateHud();
+    }
+  }
+
+  function doRedo() {
+    if (!state) return;
+    if (redo(state)) {
+      audio.place(3);
+      updateHud();
+    }
+  }
+
+  function doReset() {
+    if (!state) return;
+    resetStrands(state);
+    hint = null;
+    startedAt = 0;
+    elapsed = 0;
+    won = false;
+    audio.undo();
+    updateHud();
+  }
+
+  function doHint() {
+    if (!state || !level) return;
+    const adaptive = store.adaptiveProfile();
+    const policy = getDailyDifficultyProfile(adaptive.tier);
+    const best = resolveHint(state, level.solution, policy.hintCount);
+    if (!best) {
+      toastMessage('toast.full');
+      return;
+    }
+    hint = { cells: best.cells, kind: best.kind, until: performance.now() + policy.hintDurationMs };
+    toastMessage(best.kind === 'conflict' ? 'toast.hintConflict' : 'toast.hint');
+  }
+
+  function updateKnowledgeButton() {
+    const button = el('btn-knowledge-assist');
+    if (button) button.disabled = mode !== 'campaign' || !level || level.chapter < 1 || level.chapter > 10 || knowledgeHintUsed;
+  }
+
+  function escapeHtml(value) {
+    return String(value).replace(/[&<>"']/g, (char) => ({
+      '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
+    })[char]);
+  }
+
+  function openKnowledgeCategories() {
+    if (!state || !level || mode !== 'campaign' || level.chapter < 1 || level.chapter > 10) {
+      toastMessage('toast.knowledgeUnavailable');
+      return;
+    }
+    if (knowledgeHintUsed) {
+      toastMessage('knowledge.used');
+      return;
+    }
+    const possible = resolveHint(state, level.solution, level.w * level.h);
+    if (!possible || possible.kind !== 'next') {
+      toastMessage(possible?.kind === 'conflict' ? 'knowledge.blocked' : 'toast.full');
+      return;
+    }
+
+    const seen = store.knowledgeQuizSeenIds();
+    const categories = KNOWLEDGE_DATA.categories.map((category) => {
+      const progress = getKnowledgeCategoryProgress(category.id, seen);
+      const title = i18n.lang === 'fa' ? category.titleFa : category.titleEn;
+      return `
+        <button class="knowledge-category" type="button" data-knowledge-category="${category.id}" ${progress.complete ? 'disabled' : ''}>
+          <span>
+            <span class="knowledge-category__title">${escapeHtml(title)}</span>
+            <span class="knowledge-category__meta">${progress.complete ? t('knowledge.complete') : t('knowledge.progress', { used: i18n.num(progress.used), total: i18n.num(progress.total) })}</span>
+          </span>
+          <span class="knowledge-category__count">${i18n.num(progress.used)}/${i18n.num(progress.total)}</span>
+        </button>`;
+    }).join('');
+
+    openModal(`
+      <div class="knowledge-intro">
+        <h3>${t('knowledge.title')}</h3>
+        <p>${t('knowledge.subtitle')}</p>
+      </div>
+      <h4>${t('knowledge.categories')}</h4>
+      <div class="knowledge-category-list">${categories}</div>
+    `);
+    modalBody.querySelectorAll('[data-knowledge-category]').forEach((button) => {
+      button.addEventListener('click', () => startKnowledgeQuestion(button.dataset.knowledgeCategory));
+    });
+  }
+
+  function startKnowledgeQuestion(categoryId) {
+    if (timerId) clearInterval(timerId);
+    timerId = null;
+    const question = pickKnowledgeQuestion(categoryId, store.knowledgeQuizSeenIds());
+    if (!question) {
+      openKnowledgeCategories();
+      return;
+    }
+    if (!store.markKnowledgeQuestionSeen(question.id)) {
+      startKnowledgeQuestion(categoryId);
+      return;
+    }
+    activeKnowledgeQuestion = question;
+    activeKnowledgeCategory = categoryId;
+    const options = question.options.map((option, index) => `
+      <button class="knowledge-option" type="button" data-knowledge-answer="${index}">${escapeHtml(option)}</button>
+    `).join('');
+    openModal(`
+      <div class="knowledge-timer">
+        <div class="knowledge-timer__row"><span>${t('knowledge.timer')}</span><strong id="knowledge-timer">۳۰</strong></div>
+        <div class="knowledge-timer__track"><div class="knowledge-timer__fill" id="knowledge-timer-fill"></div></div>
+      </div>
+      <small>${t('knowledge.question')}</small>
+      <h3 class="knowledge-question">${escapeHtml(question.question)}</h3>
+      <div class="knowledge-options">${options}</div>
+    `);
+    modalBody.querySelectorAll('[data-knowledge-answer]').forEach((button) => {
+      button.addEventListener('click', () => finishKnowledgeAnswer(Number(button.dataset.knowledgeAnswer), false));
+    });
+    knowledgeDeadline = Date.now() + 30_000;
+    updateKnowledgeTimer();
+    timerId = setInterval(updateKnowledgeTimer, 200);
+  }
+
+  function updateKnowledgeTimer() {
+    if (!activeKnowledgeQuestion || !knowledgeDeadline) return;
+    const remaining = Math.max(0, knowledgeDeadline - Date.now());
+    const seconds = Math.ceil(remaining / 1000);
+    const timer = modalBody.querySelector('#knowledge-timer');
+    const fill = modalBody.querySelector('#knowledge-timer-fill');
+    if (timer) timer.textContent = i18n.num(seconds);
+    if (fill) fill.style.width = (remaining / 30_000 * 100) + '%';
+    if (remaining <= 0) finishKnowledgeAnswer(null, true);
+  }
+
+  function applyKnowledgeAssist() {
+    if (!state || !level) return 0;
+    endStroke(state);
+    const target = level.chapter >= 6 ? 2 : 1;
+    let applied = 0;
+    for (let i = 0; i < target; i++) {
+      const suggestion = resolveHint(state, level.solution, level.w * level.h);
+      if (!suggestion || suggestion.kind !== 'next') break;
+      if (!applyStrandCompletion(state, suggestion.color, suggestion.cells)) break;
+      applied++;
+      audio.place(suggestion.color);
+      haptic('success');
+      afterMove();
+      if (won) break;
+    }
+    return applied;
+  }
+
+  function showKnowledgeFeedback(categoryId, question, status, blocked = false) {
+    activeKnowledgeQuestion = null;
+    const title = blocked
+      ? t('knowledge.blocked')
+      : status === 'timeout' ? t('knowledge.timeout') : status === 'correct' ? t('knowledge.correct') : t('knowledge.incorrect');
+    const correct = question.options[question.correctIndex];
+    openModal(`
+      <div class="knowledge-feedback">
+        <span class="knowledge-feedback__mark" aria-hidden="true">${status === 'correct' && !blocked ? '✦' : '✓'}</span>
+        <h3>${title}</h3>
+        <p class="knowledge-feedback__answer">${t('knowledge.answer')} <b>${escapeHtml(correct)}</b></p>
+        <div class="modal__actions">
+          <button class="btn btn--primary" type="button" data-knowledge-next>${t('knowledge.next')}</button>
+          <button class="btn btn--ghost" type="button" data-knowledge-categories>${t('knowledge.categoriesBack')}</button>
+        </div>
+      </div>
+    `);
+    modalBody.querySelector('[data-knowledge-next]').addEventListener('click', () => startKnowledgeQuestion(categoryId));
+    modalBody.querySelector('[data-knowledge-categories]').addEventListener('click', openKnowledgeCategories);
+  }
+
+  function finishKnowledgeAnswer(answerIndex, timedOut) {
+    const question = activeKnowledgeQuestion;
+    const categoryId = activeKnowledgeCategory;
+    if (!question || !categoryId) return;
+    if (timerId) clearInterval(timerId);
+    timerId = null;
+    knowledgeDeadline = 0;
+    const correct = !timedOut && answerIndex === question.correctIndex;
+    if (correct) {
+      const applied = applyKnowledgeAssist();
+      if (applied > 0) {
+        knowledgeHintUsed = true;
+        updateKnowledgeButton();
+        closeModal();
+        toastMessage('toast.knowledgeSuccess', { count: i18n.num(applied) });
+        return;
+      }
+      showKnowledgeFeedback(categoryId, question, 'correct', true);
+      return;
+    }
+    showKnowledgeFeedback(categoryId, question, timedOut ? 'timeout' : 'incorrect');
+  }
+
+  /* ── daily & sandbox ─────────────────────────────── */
+  function dailyKey() {
+    const d = new Date();
+    const pad = (n) => String(n).padStart(2, '0');
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+  }
+
+  function dailyDef() {
+    const key = dailyKey();
+    const savedTier = store.dailyResult(key)?.adaptiveTier;
+    const currentTier = savedTier || store.adaptiveProfile().tier;
+    const candidates = savedTier ? [savedTier] : [...new Set([currentTier, 'balanced', 'supportive'])];
+    let generated = null;
+    let selected = 'balanced';
+
+    for (const tier of candidates) {
+      const profile = getDailyDifficultyProfile(tier);
+      generated = generateLevel({
+        w: profile.w,
+        h: profile.h,
+        colors: profile.colors,
+        wallPattern: profile.wallPattern,
+        seed: hashString(key + ':' + tier),
+        budgetMs: tier === 'challenging' ? 1400 : 1000,
+      });
+      if (generated) {
+        selected = tier;
+        break;
+      }
+    }
+    if (!generated) return null;
+    store.setDailyAdaptiveTier(key, selected);
+    const profile = getDailyDifficultyProfile(selected);
+    return {
+      id: 'daily-' + key,
+      chapter: 0,
+      name: { fa: 'روزنگارِ ' + key, en: 'Daily ' + key },
+      colors: profile.colors,
+      difficulty: profile.difficulty,
+      adaptiveTier: selected,
+      ...generated,
+    };
+  }
+
+  function startDaily() {
+    const def = dailyDef();
+    if (!def) {
+      toastMessage('toast.start');
+      return;
+    }
+    startLevel(-1, 'daily', def);
+  }
+
+  function startBonus() {
+    const launched = launchBonusGame({
+      xp: store.playerProfile().xp,
+      closeModal,
+      startLevel,
+      createBonusLevel,
+    });
+    if (!launched) toastMessage('toast.bonusLocked');
+  }
+
+  function startSandbox() {
+    const baseSeed = (Date.now() ^ 0x5f3a) >>> 0;
+    const deadline = Date.now() + 800;
+    let def = null;
+    for (let attempt = 0; attempt < 3 && !def; attempt++) {
+      const remainingMs = deadline - Date.now();
+      if (remainingMs <= 0) break;
+      def = generateLevel({
+        w: 7,
+        h: 7,
+        colors: 5,
+        wallPattern: 'scatter',
+        seed: (baseSeed + Math.imul(attempt, 0x9e3779b9)) >>> 0,
+        budgetMs: remainingMs,
+      });
+    }
+    if (!def) {
+      toastMessage('toast.generatorFailed');
+      return;
+    }
+    startLevel(-1, 'sandbox', {
+      id: 'sandbox',
+      chapter: 0,
+      name: { fa: 'میزِ کار', en: 'Workbench' },
+      colors: 5,
+      difficulty: 1,
+      ...def,
+    });
+  }
+
+  function openProfile() {
+    const profile = store.playerProfile();
+    const adaptive = store.adaptiveProfile();
+    const cosmetics = store.getCosmetics();
+    const rank = i18n.lang === 'fa' ? profile.rankFa : profile.rankEn;
+    const avatar = AVATAR_GLYPHS[cosmetics.avatar] || AVATAR_GLYPHS.default;
+    const badge = profile.rewards.find((reward) => reward.id === cosmetics.badge);
+    const badgeLabel = badge ? (i18n.lang === 'fa' ? badge.fa : badge.en) : t('profile.noBadge');
+
+    const rewards = profile.rewards.map((reward) => {
+      const title = i18n.lang === 'fa' ? reward.fa : reward.en;
+      const slot = reward.type === 'bonus' ? null : reward.type;
+      const equipped = slot && cosmetics[slot] === reward.id;
+      const bonusRecord = reward.type === 'bonus' ? store.bonusResult() : null;
+      const status = reward.type === 'bonus'
+        ? (bonusRecord.done ? t('bonus.completed') : reward.unlocked ? t('bonus.ready') : t('profile.lockedAt', { xp: i18n.num(reward.xp) }))
+        : (reward.unlocked ? t('profile.unlocked') : t('profile.lockedAt', { xp: i18n.num(reward.xp) }));
+      let action = '';
+      if (reward.type === 'bonus') {
+        action = reward.unlocked
+          ? '<button class="btn btn--ghost cosmetic-equip" type="button" data-play-bonus>' + t(bonusRecord.done ? 'bonus.playAgain' : 'bonus.play') + '</button>'
+          : '<span class="cosmetic-state">' + t('profile.locked') + '</span>';
+      } else if (!reward.unlocked) {
+        action = '<span class="cosmetic-state">' + t('profile.locked') + '</span>';
+      } else if (equipped) {
+        action = '<span class="cosmetic-state is-equipped">✓ ' + t('profile.equipped') + '</span>';
+      } else {
+        action = '<button class="btn btn--ghost cosmetic-equip" type="button" data-equip="' + reward.id + '">' + t('profile.equip') + '</button>';
+      }
+      return '<div class="achievement-row ' + (reward.unlocked ? 'is-unlocked' : 'is-locked') + '">' +
+        '<span class="achievement-row__icon">' + (reward.unlocked ? '✦' : '◇') + '</span>' +
+        '<span class="achievement-row__body"><b>' + title + '</b><small>' + status + '</small></span>' +
+        action +
+      '</div>';
+    }).join('');
+
+    const clearActions = [
+      cosmetics.ornament ? '<button class="btn btn--ghost cosmetic-clear" type="button" data-clear-cosmetic="ornament">' + t('profile.removeOrnament') + '</button>' : '',
+      cosmetics.badge ? '<button class="btn btn--ghost cosmetic-clear" type="button" data-clear-cosmetic="badge">' + t('profile.removeBadge') + '</button>' : '',
+    ].join('');
+
+    openModal(
+      '<h3>' + t('profile.title') + '</h3>' +
+      '<div class="profile-card">' +
+        '<div class="profile-card__identity"><span class="profile-avatar profile-avatar--' + cosmetics.avatar + '">' + avatar + '</span><div>' +
+          '<div class="profile-card__top"><strong>' + t('profile.level', { level: i18n.num(profile.level) }) + '</strong><span>' + rank + '</span></div>' +
+          '<small class="profile-badge">' + badgeLabel + '</small>' +
+        '</div></div>' +
+        '<div class="profile-card__xp"><b>' + i18n.num(profile.xp) + ' XP</b><span>' + t('profile.nextLevel', { xp: i18n.num(profile.nextLevelXp - profile.currentLevelXp) }) + '</span></div>' +
+        '<div class="profile-progress"><span style="width:' + profile.progressPercent + '%"></span></div>' +
+        '<div class="profile-card__stats"><span>' + t('profile.completed', { count: i18n.num(profile.completedLevels) }) + '</span><span>' + t('profile.stars', { count: i18n.num(profile.stars) }) + '</span></div>' +
+      '</div>' +
+      '<div class="adaptive-card">' +
+        '<div class="adaptive-card__heading"><strong>' + t('adaptive.title') + '</strong><span>' + t('adaptive.tier.' + adaptive.tier) + '</span></div>' +
+        '<div class="adaptive-card__detail">' +
+          (adaptive.samples >= adaptive.requiredSamples
+            ? t('adaptive.basedOn', { count: i18n.num(adaptive.samples) })
+            : t('adaptive.collecting', { count: i18n.num(adaptive.samples), required: i18n.num(adaptive.requiredSamples) })) +
+        '</div>' +
+        (adaptive.score === null ? '' : '<div class="adaptive-progress"><span style="width:' + adaptive.score + '%"></span></div>') +
+        '<small>' + t('adaptive.explainer') + '</small>' +
+      '</div>' +
+      '<h3 class="profile-section-title">' + t('profile.rewards') + '</h3>' +
+      '<div class="achievement-list">' + rewards + '</div>' +
+      '<div class="modal__actions">' + clearActions + '<button class="btn btn--primary" data-close>' + t('settings.close') + '</button></div>'
+    );
+
+    modalBody.querySelectorAll('[data-play-bonus]').forEach((button) => {
+      button.addEventListener('click', startBonus);
+    });
+    modalBody.querySelectorAll('[data-equip]').forEach((button) => {
+      button.addEventListener('click', () => {
+        if (!store.equipReward(button.dataset.equip)) return;
+        applyTheme();
+        renderMenu();
+        openProfile();
+      });
+    });
+    modalBody.querySelectorAll('[data-clear-cosmetic]').forEach((button) => {
+      button.addEventListener('click', () => {
+        if (!store.clearCosmetic(button.dataset.clearCosmetic)) return;
+        renderMenu();
+        openProfile();
+      });
+    });
+  }
+
+  function openAchievements() {
+    const summary = store.achievementSummary();
+    const rows = summary.achievements.map((achievement) => {
+      const title = i18n.lang === 'fa' ? achievement.fa : achievement.en;
+      const description = i18n.lang === 'fa' ? achievement.descriptionFa : achievement.descriptionEn;
+      return `<div class="achievement-row ${achievement.unlocked ? 'is-unlocked' : 'is-locked'}">
+        <span class="achievement-row__icon">${achievement.unlocked ? '✦' : '◇'}</span>
+        <span class="achievement-row__body"><b>${title}</b><small>${description}</small></span>
+        <span class="achievement-row__status">${achievement.unlocked ? t('achievements.unlocked') : t('achievements.locked')}</span>
+      </div>`;
+    }).join('');
+    openModal(`<h3>${t('achievements.title')}</h3>
+      <div class="achievement-summary">
+        <strong>${i18n.num(summary.xp)} XP</strong>
+        <span>${t('achievements.progress', { done: i18n.num(summary.unlocked.length), total: i18n.num(summary.achievements.length) })}</span>
+      </div>
+      <div class="achievement-list">${rows}</div>
+      <div class="modal__actions"><button class="btn btn--primary" data-close>${t('settings.close')}</button></div>`);
+  }
+
+  /* ── settings & help ─────────────────────────────── */
+  function openHelp() {
+    openModal(`
+      <h3>${t('help.title')}</h3>
+      <ul>
+        <li>${t('help.p1')}</li>
+        <li>${t('help.p2')}</li>
+        <li>${t('help.p3')}</li>
+        <li>${t('help.p4')}</li>
+      </ul>
+      <p>${t('help.keyboard')}</p>
+      <div class="modal__actions"><button class="btn btn--primary" data-close>${t('settings.close')}</button></div>
+    `);
+  }
+
+  async function updateApplication(button, status) {
+    if (button.disabled) return;
+    button.disabled = true;
+    status.textContent = t('about.updateChecking');
+    try {
+      const release = await fetchLatestAndroidRelease();
+      const asset = findLatestAndroidAsset(release);
+      if (compareVersions(VERSION, asset.version) >= 0) {
+        status.textContent = t('about.updateCurrent');
+        return;
+      }
+      status.textContent = t('about.updateFound', { version: asset.version });
+      if (!isNative()) {
+        window.location.assign(asset.url);
+        return;
+      }
+
+      const permission = await GerehUpdater.canInstallPackages();
+      if (!permission.allowed) {
+        await GerehUpdater.openInstallSettings();
+        status.textContent = t('about.updatePermission');
+        return;
+      }
+
+      const { downloadId } = await GerehUpdater.downloadApk({
+        url: asset.url,
+        fileName: asset.name,
+      });
+      for (let attempt = 0; attempt < 600; attempt++) {
+        await new Promise((resolve) => setTimeout(resolve, 1000));
+        const progress = await GerehUpdater.getDownloadStatus({ downloadId });
+        if (progress.status === 'failed') {
+          throw new Error(t('about.updateDownloadFailed', { reason: progress.reason ?? '' }));
+        }
+        if (progress.status === 'successful') {
+          status.textContent = t('about.updateInstalling');
+          const install = await GerehUpdater.installDownloaded({ downloadId });
+          if (install.permissionRequired) {
+            await GerehUpdater.openInstallSettings();
+            status.textContent = t('about.updatePermission');
+          }
+          return;
+        }
+        status.textContent = t('about.updateProgress', { progress: progress.progress ?? 0 });
+      }
+      throw new Error(t('about.updateTimeout'));
+    } catch (error) {
+      status.textContent = error?.message || t('about.updateFailed');
+    } finally {
+      button.disabled = false;
+    }
+  }
+
+  function openAbout() {
+    openModal(`
+      <div class="modal__about-mark" aria-hidden="true">✺</div>
+      <h3>${t('about.title')}</h3>
+      <p>${t('about.description')}</p>
+      <div class="about-meta">
+        <strong>${t('about.creator')}</strong>
+        <span>مهدی توفیقی نعیم</span>
+      </div>
+      <div class="about-links">
+        <a href="https://github.com/mehditofighi73" target="_blank" rel="noopener noreferrer">${t('about.github')}</a>
+        <a href="https://github.com/mehditofighi73/gereh-android" target="_blank" rel="noopener noreferrer">${t('about.project')}</a>
+      </div>
+      <span class="modal__about-version">${t('about.version', { version: VERSION })}</span>
+      <div class="about-update">
+        <button class="btn btn--primary" id="about-update" type="button">${t('about.update')}</button>
+        <p id="about-update-status" class="about-update__status" role="status" aria-live="polite"></p>
+      </div>
+      <div class="modal__actions"><button class="btn" data-close>${t('settings.close')}</button></div>
+    `);
+    const updateButton = el('about-update');
+    const updateStatus = el('about-update-status');
+    updateButton.addEventListener('click', () => updateApplication(updateButton, updateStatus));
+  }
+
+  function openSettings() {
+    const lang = store.getSetting('lang', 'fa');
+    const theme = store.getSetting('theme', 'dark');
+    const sound = store.getSetting('sound', true);
+    const haptics = store.getSetting('haptics', true);
+    const symbols = store.getSetting('symbols', true);
+    openModal(`
+      <h3>${t('settings.title')}</h3>
+      <div class="settings-row">
+        <span>${t('settings.language')}</span>
+        <div class="segmented" data-seg="lang">
+          <button data-val="fa" class="${lang === 'fa' ? 'is-active' : ''}">فارسی</button>
+          <button data-val="en" class="${lang === 'en' ? 'is-active' : ''}">English</button>
+        </div>
+      </div>
+      <div class="settings-row">
+        <span>${t('settings.theme')}</span>
+        <div class="segmented" data-seg="theme">
+          <button data-val="dark" class="${theme === 'dark' ? 'is-active' : ''}">${t('settings.dark')}</button>
+          <button data-val="light" class="${theme === 'light' ? 'is-active' : ''}">${t('settings.light')}</button>
+        </div>
+      </div>
+      <div class="settings-row">
+        <span>${t('settings.sound')}</span>
+        <div class="segmented" data-seg="sound">
+          <button data-val="on" class="${sound ? 'is-active' : ''}">${t('settings.on')}</button>
+          <button data-val="off" class="${sound ? '' : 'is-active'}">${t('settings.off')}</button>
+        </div>
+      </div>
+      <div class="settings-row">
+        <span>${t('settings.haptics')}</span>
+        <div class="segmented" data-seg="haptics">
+          <button data-val="on" class="${haptics ? 'is-active' : ''}">${t('settings.on')}</button>
+          <button data-val="off" class="${haptics ? '' : 'is-active'}">${t('settings.off')}</button>
+        </div>
+      </div>
+      <div class="settings-row">
+        <span>${t('settings.symbols')}</span>
+        <div class="segmented" data-seg="symbols">
+          <button data-val="on" class="${symbols ? 'is-active' : ''}">${t('settings.on')}</button>
+          <button data-val="off" class="${symbols ? '' : 'is-active'}">${t('settings.off')}</button>
+        </div>
+      </div>
+      <div class="settings-row settings-row--backup">
+        <span>${t('settings.backup')}</span>
+        <div class="settings-row__actions">
+          <button class="btn btn--ghost" data-act="export-backup">${t('settings.export')}</button>
+          <button class="btn btn--ghost" data-act="import-backup">${t('settings.import')}</button>
+        </div>
+      </div>
+      <div class="settings-row">
+        <span>${t('settings.reset')}</span>
+        <button class="btn btn--ghost" data-act="reset-progress" style="flex:0;min-width:0;padding:8px 14px">${t('settings.reset')}</button>
+      </div>
+      <div class="modal__actions"><button class="btn btn--primary" data-close>${t('settings.close')}</button></div>
+    `);
+
+    modalBody.querySelectorAll('.segmented').forEach((seg) => {
+      seg.querySelectorAll('button').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const kind = seg.dataset.seg;
+          const value = btn.dataset.val;
+          seg.querySelectorAll('button').forEach((b) => b.classList.remove('is-active'));
+          btn.classList.add('is-active');
+          if (kind === 'lang') {
+            refreshSettingsLanguage({
+              value,
+              setLang: (lang) => i18n.setLang(lang),
+              renderMenu,
+              renderLevels,
+              currentChapter,
+              level,
+              updateGameName: (currentLevel) => {
+                el('game-name').textContent = t(`level.${currentLevel.id}.name`, currentLevel.name);
+              },
+              reopenSettings: openSettings,
+            });
+          } else if (kind === 'theme') {
+            store.setSetting('theme', value);
+            applyTheme();
+          } else if (kind === 'sound') {
+            store.setSetting('sound', value === 'on');
+            updateSoundIcon();
+          } else if (kind === 'haptics') {
+            store.setSetting('haptics', value === 'on');
+          } else if (kind === 'symbols') {
+            store.setSetting('symbols', value === 'on');
+          }
+        });
+      });
+    });
+
+    modalBody.querySelector('[data-act="export-backup"]').addEventListener('click', async () => {
+      try {
+        await exportBackupFile(store.exportData(), {
+          native: isNative(),
+          shareFile: shareTextFile,
+          download: downloadTextFile,
+        });
+        toastMessage('toast.backupExported');
+      } catch (error) {
+        // Dismissing the share sheet is not a failure.
+        if (!isShareCancelled(error)) toastMessage('toast.backupFailed');
+      }
+    });
+    modalBody.querySelector('[data-act="import-backup"]').addEventListener('click', () => {
+      el('backup-file').click();
+    });
+    modalBody.querySelector('[data-act="reset-progress"]').addEventListener('click', () => {
+      modalBody.querySelector('[data-act="reset-progress"]').textContent = t('settings.resetConfirm');
+      modalBody.querySelector('[data-act="reset-progress"]').onclick = () => {
+        store.reset();
+        renderMenu();
+        renderLevels(currentChapter);
+        closeModal();
+      };
+    });
+  }
+
+  /* ── chrome ──────────────────────────────────────── */
+  function applyTheme() {
+    const theme = store.getSetting('theme', 'dark');
+    const cosmetics = store.getCosmetics();
+    const midnight = theme === 'dark' && cosmetics.theme === 'theme-midnight';
+    const lapis = theme === 'dark' && cosmetics.theme === 'theme-lapis';
+    const observatory = theme === 'dark' && cosmetics.theme === 'theme-observatory';
+    document.documentElement.dataset.theme = theme;
+    document.documentElement.dataset.skin = midnight ? 'midnight' : lapis ? 'lapis' : observatory ? 'observatory' : 'default';
+    const meta = document.querySelector('meta[name="theme-color"]');
+    if (meta) {
+      meta.setAttribute(
+        'content',
+        midnight ? '#050914' : lapis ? '#08172b' : observatory ? '#10051f' : theme === 'dark' ? '#0b1120' : '#f3ead9'
+      );
+    }
+    el('theme-icon').textContent = theme === 'dark' ? '☾' : '☀';
+  }
+
+  function updateSoundIcon() {
+    const on = store.getSetting('sound', true);
+    el('sound-icon').textContent = on ? '♪' : '✕';
+    el('btn-sound').classList.toggle('is-off', !on);
+  }
+
+  el('btn-home').addEventListener('click', () => {
+    renderMenu();
+    showScreen('menu');
+  });
+  el('btn-lang').addEventListener('click', () => {
+    i18n.toggle();
+    renderMenu();
+    renderLevels(currentChapter);
+    if (level) el('game-name').textContent = t(`level.${level.id}.name`, level.name);
+    updateSoundIcon();
+  });
+  el('btn-theme').addEventListener('click', () => {
+    store.setSetting('theme', store.getSetting('theme', 'dark') === 'dark' ? 'light' : 'dark');
+    applyTheme();
+  });
+  el('btn-sound').addEventListener('click', () => {
+    store.setSetting('sound', !store.getSetting('sound', true));
+    updateSoundIcon();
+    if (store.getSetting('sound', true)) {
+      audio.resume();
+      audio.place(0);
+    }
+  });
+  el('btn-help').addEventListener('click', openHelp);
+  el('btn-about').addEventListener('click', openAbout);
+  el('backup-file').addEventListener('change', async (event) => {
+    const file = event.target.files?.[0];
+    event.target.value = '';
+    if (!file) return;
+    try {
+      const backup = JSON.parse(await file.text());
+      if (!store.importData(backup)) throw new Error('invalid backup');
+      i18n.setLang(store.getSetting('lang', 'fa'));
+      applyTheme();
+      updateSoundIcon();
+      renderMenu();
+      renderLevels(currentChapter);
+      toastMessage('toast.backupImported');
+      closeModal();
+    } catch {
+      toastMessage('toast.backupInvalid');
+    }
+  });
+  el('btn-settings').addEventListener('click', openSettings);
+
+  document.addEventListener('click', (event) => {
+    const trigger = actionTrigger(event);
+    if (!trigger) return;
+    const action = trigger.dataset.action;
+    if (action === 'profile') {
+      openProfile();
+    } else if (action === 'play') {
+      startLevel(nextLevelIndex(), 'campaign');
+    } else if (action === 'levels') {
+      renderLevels();
+      showScreen('levels');
+    } else if (action === 'daily') {
+      startDaily();
+    } else if (action === 'sandbox') {
+      startSandbox();
+    } else if (action === 'achievements') {
+      openAchievements();
+    } else if (action === 'back-to-menu') {
+      renderMenu();
+      showScreen('menu');
+    } else if (action === 'back-to-levels') {
+      if (mode === 'bonus') {
+        renderMenu();
+        showScreen('menu');
+        openProfile();
+      } else {
+        renderLevels();
+        showScreen('levels');
+      }
+    } else if (action === 'undo') {
+      doUndo();
+    } else if (action === 'redo') {
+      doRedo();
+    } else if (action === 'hint') {
+      doHint();
+    } else if (action === 'knowledge-assist') {
+      openKnowledgeCategories();
+    } else if (action === 'reset') {
+      doReset();
+    }
+  });
+
+  function handleBack() {
+    if (!modal.hidden) {
+      closeModal();
+      return true;
+    }
+    if (document.querySelector('[data-screen="game"]').classList.contains('is-active')) {
+      if (mode === 'bonus') {
+        renderMenu();
+        showScreen('menu');
+        openProfile();
+      } else {
+        renderLevels();
+        showScreen('levels');
+      }
+      return true;
+    }
+    if (document.querySelector('[data-screen="levels"]').classList.contains('is-active')) {
+      renderMenu();
+      showScreen('menu');
+      return true;
+    }
+    return false;
+  }
+
+  document.addEventListener('keydown', (event) => {
+    const key = event.key.toLowerCase();
+    const mod = event.metaKey || event.ctrlKey;
+    if (event.altKey) return;
+    if (!mod && key === 'escape') {
+      handleBack();
+      return;
+    }
+    if (!document.querySelector('[data-screen="game"]').classList.contains('is-active')) return;
+    if (mod && key === 'z') {
+      event.preventDefault();
+      if (event.shiftKey) doRedo();
+      else doUndo();
+      return;
+    }
+    if (mod && key === 'y') {
+      event.preventDefault();
+      doRedo();
+      return;
+    }
+    if (mod) return;
+    if (key === 'z') {
+      if (event.shiftKey) doRedo();
+      else doUndo();
+    } else if (key === 'y') doRedo();
+    else if (key === 'r') doReset();
+    else if (key === 'h') doHint();
+  });
+
+  window.addEventListener('resize', () => {
+    if (!level) return;
+    resizeBoard();
+  });
+
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden && activeKnowledgeQuestion) updateKnowledgeTimer();
+    const gameActive = document.querySelector('[data-screen="game"]').classList.contains('is-active');
+    if (document.hidden && startedAt && !won) {
+      elapsed = performance.now() - startedAt;
+      startedAt = 0;
+      updateHud();
+    } else if (!document.hidden && gameActive && elapsed > 0 && !startedAt && !won) {
+      startedAt = performance.now() - elapsed;
+    }
+  });
+
+  /* ── boot ────────────────────────────────────────── */
+  applyTheme();
+  updateSoundIcon();
+  el('app-version').textContent = 'v' + VERSION;
+  i18n.apply();
+  renderMenu();
+  renderLevels(1);
+  showScreen('menu');
+
+  return {
+    store,
+    i18n,
+    renderer,
+    get state() {
+      return state;
+    },
+    get level() {
+      return level;
+    },
+    startLevel,
+    renderLevels,
+    handleBack,
+  };
+}
