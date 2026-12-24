@@ -356,7 +356,7 @@ html[dir='ltr'] .menu-card--primary:hover .menu-card__cta {
 }
 
 .menu-grid--secondary {
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(2, minmax(0, 1fr));
 }
 
 .menu-grid--account {
@@ -1957,3 +1957,54 @@ html[dir='ltr'] .menu-card--shamsa .menu-card__cta {
     width: 64px;
   }
 }
+
+/* ── Mirror Symmetry ─────────────────────────────────── */
+.menu-card--mirror .menu-card__glyph--mirror {
+  color: var(--gold);
+  background: var(--gold-soft);
+}
+
+.mirror-grid {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.mirror-cell__axis {
+  font-size: 0.72rem;
+  color: var(--gold);
+  opacity: 0.85;
+  font-weight: 700;
+  line-height: 1;
+}
+
+.mirror-intro__mark {
+  display: grid;
+  place-items: center;
+  width: 54px;
+  height: 54px;
+  margin: 0 auto 12px;
+  border-radius: 16px;
+  background: var(--gold-soft);
+  color: var(--gold);
+  border: 1px solid color-mix(in srgb, var(--gold) 35%, transparent);
+}
+
+.mirror-intro__list {
+  margin: 12px 0 0;
+  padding-inline-start: 18px;
+  display: grid;
+  gap: 8px;
+  font-size: 0.88rem;
+  line-height: 1.6;
+  color: var(--ink-soft);
+}
+
+.mirror-intro__list li::marker {
+  color: var(--gold);
+}
+
+@media (max-width: 420px) {
+  .mirror-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+

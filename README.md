@@ -7,6 +7,7 @@ Gereh is an offline-first, bilingual puzzle game built with HTML Canvas and pack
 ## Game
 
 - 180 campaign levels across twelve chapters.
+- Mirror Symmetry mode (9 introductory puzzles across Full, Complete-the-Half, and Combined variants with vertical and horizontal grid-space axes).
 - Interactive 3-step onboarding tutorial (connect, fill every tile, retrace/undo) with skip and replay from Help/Settings.
 - Color accessibility mode with 12 distinct, prefix-stable strand patterns and start/end dot cues across all themes.
 - Live Shamsa Studio kaleidoscope weaver, Heritage Tilework Gallery, and victory medallion export.

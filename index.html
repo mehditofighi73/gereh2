@@ -136,6 +136,20 @@
                   <span class="menu-card__sub" data-i18n="menu.daily.sub">هر روز یک گرهِ تازه</span>
                 </span>
               </button>
+              <button class="menu-card menu-card--mirror" type="button" data-action="mirror">
+                <span class="menu-card__glyph menu-card__glyph--mirror" aria-hidden="true">
+                  <svg viewBox="0 0 28 28" width="22" height="22">
+                    <line x1="14" y1="3" x2="14" y2="25" stroke="currentColor" stroke-width="1.6" stroke-dasharray="2.5 2.5" opacity="0.85"/>
+                    <path d="M5 9 L10.5 14 L5 19" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+                    <path d="M23 9 L17.5 14 L23 19" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+                  </svg>
+                </span>
+                <span class="menu-card__body">
+                  <span class="menu-card__title" data-i18n="menu.mirror">تقارن آینه‌ای</span>
+                  <span class="menu-card__sub" data-i18n="menu.mirror.sub">۹ معمای الهام‌گرفته از هندسهٔ گره‌چینی</span>
+                </span>
+                <span class="menu-card__xp" id="menu-mirror">۰/۹</span>
+              </button>
               <button class="menu-card" type="button" data-action="sandbox">
                 <span class="menu-card__glyph" aria-hidden="true">✎</span>
                 <span class="menu-card__body">
@@ -199,6 +213,25 @@
             </div>
           </div>
           <div class="level-grid" id="level-grid"></div>
+        </section>
+
+        <!-- ── MIRROR SYMMETRY ──────────────────────────────── -->
+        <section class="screen" data-screen="mirror">
+          <div class="levels__head">
+            <button class="icon-btn" type="button" data-action="back-to-menu" aria-label="back">→</button>
+            <h2 data-i18n="mirror.title">تقارن آینه‌ای</h2>
+          </div>
+          <div class="chapter-tabs" id="mirror-tabs" role="tablist"></div>
+          <div class="chapter-summary">
+            <p class="chapter-note" id="mirror-note"></p>
+            <div class="chapter-summary__meta">
+              <span id="mirror-stats"></span>
+            </div>
+            <div class="progress-rail" aria-hidden="true">
+              <span class="progress-rail__fill" id="mirror-progress-fill"></span>
+            </div>
+          </div>
+          <div class="level-grid mirror-grid" id="mirror-grid"></div>
         </section>
 
         <!-- ── GAME ─────────────────────────────────────────── -->

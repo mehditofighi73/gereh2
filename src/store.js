@@ -5,8 +5,8 @@ import { ADAPTIVE_TIERS, getAdaptiveProfile, normalizeAdaptiveHistory } from './
 const KEY = 'gereh.v1';
 const LEGACY_KEY = 'girih.v1';
 const DEFAULTS = {
-  settings: { lang: 'fa', theme: 'dark', sound: true, soundStyle: 'oud', zen: false, haptics: true, symbols: true, colorblind: false, tutorialDone: false, cosmetics: { theme: 'theme-lapis', ornament: null, avatar: 'default', badge: null } },
-  progress: { levels: {}, daily: {}, bonus: { done: false, bestTime: null, bestMoves: null, stars: 0 }, adaptiveHistory: [], knowledgeQuiz: { seen: [] } },
+  settings: { lang: 'fa', theme: 'dark', sound: true, soundStyle: 'oud', zen: false, haptics: true, symbols: true, colorblind: false, tutorialDone: false, symmetryIntroSeen: false, cosmetics: { theme: 'theme-lapis', ornament: null, avatar: 'default', badge: null } },
+  progress: { levels: {}, mirror: {}, daily: {}, bonus: { done: false, bestTime: null, bestMoves: null, stars: 0 }, adaptiveHistory: [], knowledgeQuiz: { seen: [] } },
 };
 
 function clone(value) {
@@ -86,6 +86,7 @@ function normalizeBackup(backup) {
   if (settings.symbols !== undefined && typeof settings.symbols !== 'boolean') return null;
   if (settings.colorblind !== undefined && typeof settings.colorblind !== 'boolean') return null;
   if (settings.tutorialDone !== undefined && typeof settings.tutorialDone !== 'boolean') return null;
+  if (settings.symmetryIntroSeen !== undefined && typeof settings.symmetryIntroSeen !== 'boolean') return null;
 
   const levels = {};
   for (const [id, entry] of Object.entries(backup.progress.levels)) {
@@ -101,6 +102,23 @@ function normalizeBackup(backup) {
       stars: entry.stars ?? 0,
       ...(entry.chapter === undefined ? {} : { chapter: entry.chapter }),
     };
+  }
+
+  const mirror = {};
+  if (backup.progress.mirror !== undefined) {
+    if (!isRecord(backup.progress.mirror)) return null;
+    for (const [id, entry] of Object.entries(backup.progress.mirror)) {
+      if (!id || !isRecord(entry) || typeof entry.done !== 'boolean') return null;
+      if (entry.bestTime != null && (!Number.isFinite(entry.bestTime) || entry.bestTime < 0)) return null;
+      if (entry.bestMoves != null && (!Number.isInteger(entry.bestMoves) || entry.bestMoves < 0)) return null;
+      if (entry.stars !== undefined && (!Number.isInteger(entry.stars) || entry.stars < 0 || entry.stars > 3)) return null;
+      mirror[id] = {
+        done: entry.done,
+        bestTime: entry.bestTime ?? null,
+        bestMoves: entry.bestMoves ?? null,
+        stars: entry.stars ?? 0,
+      };
+    }
   }
 
   const daily = {};
@@ -123,7 +141,7 @@ function normalizeBackup(backup) {
   if (!adaptiveHistory) return null;
   const knowledgeQuiz = normalizeKnowledgeQuiz(backup.progress.knowledgeQuiz, true);
   if (!knowledgeQuiz) return null;
-  const progress = { levels, daily, bonus, adaptiveHistory, knowledgeQuiz };
+  const progress = { levels, mirror, daily, bonus, adaptiveHistory, knowledgeQuiz };
   return {
     settings: {
       lang: settings.lang ?? DEFAULTS.settings.lang,
@@ -135,6 +153,7 @@ function normalizeBackup(backup) {
       symbols: settings.symbols ?? DEFAULTS.settings.symbols,
       colorblind: settings.colorblind ?? DEFAULTS.settings.colorblind,
       tutorialDone: settings.tutorialDone ?? DEFAULTS.settings.tutorialDone,
+      symmetryIntroSeen: settings.symmetryIntroSeen ?? DEFAULTS.settings.symmetryIntroSeen,
       cosmetics: normalizeCosmetics(settings.cosmetics, progress),
     },
     progress,
@@ -150,6 +169,7 @@ export function createStore(storage = globalThis.localStorage) {
       const parsed = JSON.parse(raw);
       const progress = {
         levels: (parsed.progress && parsed.progress.levels) || {},
+        mirror: (parsed.progress && isRecord(parsed.progress.mirror) && parsed.progress.mirror) || {},
         daily: (parsed.progress && parsed.progress.daily) || {},
         bonus: normalizeBonusProgress(parsed.progress && parsed.progress.bonus),
         adaptiveHistory: normalizeAdaptiveHistory(parsed.progress && parsed.progress.adaptiveHistory),
@@ -167,6 +187,7 @@ export function createStore(storage = globalThis.localStorage) {
           ...settings,
           colorblind: Boolean(settings.colorblind),
           tutorialDone,
+          symmetryIntroSeen: Boolean(settings.symmetryIntroSeen),
           cosmetics: normalizeCosmetics(settings.cosmetics, progress),
         },
         progress,
@@ -246,6 +267,25 @@ export function createStore(storage = globalThis.localStorage) {
           },
         ]);
       }
+      save();
+      return {
+        record: next,
+        newBest: prev.bestTime == null || result.time < prev.bestTime,
+        firstCompletion,
+      };
+    },
+    mirrorResult(id) { return data.progress.mirror[id] || null; },
+    isMirrorDone(id) { return Boolean(data.progress.mirror[id]?.done); },
+    recordMirror(id, result) {
+      const prev = data.progress.mirror[id] || { done: false, bestTime: null, bestMoves: null, stars: 0 };
+      const firstCompletion = !prev.done;
+      const next = {
+        done: true,
+        bestTime: prev.bestTime == null ? result.time : Math.min(prev.bestTime, result.time),
+        bestMoves: prev.bestMoves == null ? result.moves : Math.min(prev.bestMoves, result.moves),
+        stars: Math.max(prev.stars || 0, result.stars),
+      };
+      data.progress.mirror[id] = next;
       save();
       return {
         record: next,
