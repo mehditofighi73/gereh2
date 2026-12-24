@@ -21,7 +21,10 @@ import {
 import { interpolateCellPath } from './core/drag-path.js';
 import { checkSolved } from './core/validate.js';
 import { createRenderer } from './render/renderer.js';
-import { getActiveTheme } from './render/theme.js';
+import { getActiveTheme, STRAND_COLORS } from './render/theme.js';
+import { GALLERY_TILES, medallionSvg } from './data/gallery.js';
+import { SHAMSA_PALETTES, SHAMSA_FOLDS, buildVictoryShamsaSvg } from './core/shamsa.js';
+import { createShamsaStudio } from './render/shamsa-canvas.js';
 import { createI18n } from './i18n.js';
 import { refreshSettingsLanguage } from './ui/settings-language.js';
 import { createStore } from './store.js';
@@ -57,6 +60,12 @@ export function createApp() {
   const toast = el('board-toast');
 
   const renderer = createRenderer(canvas);
+  const shamsaCanvas = el('shamsa-canvas');
+  const shamsaToastEl = el('shamsa-toast');
+  let shamsaStudio = null;
+  let shamsaInitialized = false;
+  let activeShamsaPalette = 0;
+  let activeShamsaColor = 0;
 
   let level = null;
   let state = null;
@@ -89,6 +98,11 @@ export function createApp() {
       startLoop();
     } else {
       stopLoop();
+    }
+    if (name === 'shamsa') {
+      openShamsaStudio();
+    } else if (shamsaStudio) {
+      shamsaStudio.stop();
     }
   }
 
@@ -139,8 +153,12 @@ export function createApp() {
     const cosmetics = store.getCosmetics();
     const levelLabel = el('menu-level');
     const avatar = el('menu-avatar');
+    const galleryBadge = el('menu-gallery');
     if (levelLabel) levelLabel.textContent = t('profile.level', { level: i18n.num(profile.level) });
     if (avatar) avatar.textContent = AVATAR_GLYPHS[cosmetics.avatar] || AVATAR_GLYPHS.default;
+    if (galleryBadge) {
+      galleryBadge.textContent = `${i18n.num(achievements.completedChapters.length)}/${i18n.num(GALLERY_TILES.length)}`;
+    }
 
     const nextIdx = nextLevelIndex();
     const nextDef = LEVELS[nextIdx];
@@ -268,7 +286,12 @@ export function createApp() {
 
   function updateHud() {
     if (!state) return;
-    el('game-time').textContent = formatTime(elapsed);
+    const timeEl = el('game-time');
+    if (timeEl) {
+      const zen = store.getSetting('zen', false);
+      timeEl.hidden = zen;
+      if (!zen) timeEl.textContent = formatTime(elapsed);
+    }
     el('game-moves').textContent = i18n.num(state.moves);
     const undoBtn = document.querySelector('[data-action="undo"]');
     const redoBtn = document.querySelector('[data-action="redo"]');
@@ -289,8 +312,17 @@ export function createApp() {
       gameFill.classList.toggle('is-complete', fillRatio >= 1 && won);
     }
     let completeStrands = 0;
+    const strandStrip = el('strand-dots');
+    const swatches = [];
     for (let c = 0; c < state.colors; c++) {
-      if (isColorComplete(state, c)) completeStrands++;
+      const done = isColorComplete(state, c);
+      if (done) completeStrands++;
+      const hex = STRAND_COLORS[c % STRAND_COLORS.length];
+      swatches.push(`<span class="strand-swatch${done ? ' is-done' : ''}" style="--sw:${hex}">${done ? '✓' : ''}</span>`);
+    }
+    if (strandStrip) {
+      const html = swatches.join('');
+      if (strandStrip.innerHTML !== html) strandStrip.innerHTML = html;
     }
     const pct = Math.round(fillRatio * 100);
     const metaText = `${gameBaseMeta} · ${t('game.strands', { done: i18n.num(completeStrands), total: i18n.num(state.colors) })} · ${i18n.num(pct)}%`;
@@ -410,7 +442,14 @@ export function createApp() {
         lastDragCell = cell;
         if (!res.noop) {
           audio.place(color);
-          if (isColorComplete(state, color)) audio.close();
+          if (isColorComplete(state, color)) {
+            let doneCount = 0;
+            for (let cc = 0; cc < state.colors; cc++) {
+              if (isColorComplete(state, cc)) doneCount++;
+            }
+            audio.close(Math.max(0, doneCount - 1));
+            renderer.spawnStrandBurst(state, color);
+          }
           haptic('light');
           afterMove();
           if (won) break;
@@ -436,6 +475,7 @@ export function createApp() {
     if (now - lastErrorAt < 220) return;
     lastErrorAt = now;
     audio.error();
+    renderer.bump(0.65);
     haptic('error');
   }
 
@@ -468,6 +508,32 @@ export function createApp() {
     return 1;
   }
 
+  function buildSolvedPreviewSvg(boardState) {
+    if (!boardState) return '';
+    const cell = 14;
+    const pad = 6;
+    const w = boardState.w * cell + pad * 2;
+    const h = boardState.h * cell + pad * 2;
+    const paths = boardState.strands.map((strand, c) => {
+      if (!strand || !strand.length) return '';
+      const pts = strand.map((idx) => {
+        const x = pad + (idx % boardState.w + 0.5) * cell;
+        const y = pad + (Math.floor(idx / boardState.w) + 0.5) * cell;
+        return `${x.toFixed(1)},${y.toFixed(1)}`;
+      }).join(' ');
+      const col = STRAND_COLORS[c % STRAND_COLORS.length];
+      return `<polyline points="${pts}" fill="none" stroke="${col}" stroke-width="${(cell * 0.44).toFixed(1)}" stroke-linecap="round" stroke-linejoin="round"/>`;
+    }).join('');
+    const walls = [];
+    for (let i = 0; i < boardState.walls.length; i++) {
+      if (!boardState.walls[i]) continue;
+      const x = pad + (i % boardState.w) * cell + 2;
+      const y = pad + Math.floor(i / boardState.w) * cell + 2;
+      walls.push(`<rect x="${x}" y="${y}" width="${cell - 4}" height="${cell - 4}" rx="2.5" fill="rgba(255,255,255,0.12)"/>`);
+    }
+    return `<svg class="win-preview" viewBox="0 0 ${w} ${h}" aria-hidden="true">${walls.join('')}${paths}</svg>`;
+  }
+
   function win() {
     won = true;
     dragging = false;
@@ -478,6 +544,7 @@ export function createApp() {
     renderer.spawnParticles(state);
 
     const profileBefore = store.playerProfile();
+    const chaptersBefore = store.achievementSummary().completedChapters;
     const stars = starsFor(state.moves);
     const def = LEVELS[levelIndex];
     let newBest = false;
@@ -501,18 +568,40 @@ export function createApp() {
       bestTime = result.record.bestTime ?? elapsed;
     }
     const profileAfter = store.playerProfile();
+    const chaptersAfter = store.achievementSummary().completedChapters;
+    const newGalleryChapter = chaptersAfter.find((ch) => !chaptersBefore.includes(ch));
+    const newGalleryTile = newGalleryChapter ? GALLERY_TILES.find((tile) => tile.chapter === newGalleryChapter) : null;
     const xpEarned = Math.max(0, profileAfter.xp - profileBefore.xp);
     const leveledUp = profileAfter.level > profileBefore.level;
     const newlyUnlocked = profileAfter.rewards.filter((reward) => reward.unlocked && !profileBefore.unlockedRewards.includes(reward.id));
     const unlockedText = newlyUnlocked.map((reward) => i18n.lang === 'fa' ? reward.fa : reward.en).join('، ');
+    const previewSvg = buildSolvedPreviewSvg(state);
+    const shamsaPreviewSvg = buildVictoryShamsaSvg(state, STRAND_COLORS);
+    const shareTitle = def ? t(`level.${def.id}.name`, def.name) : t('app.title');
+    const shareText = i18n.lang === 'fa'
+      ? `گره — ${shareTitle}\n${'★'.repeat(stars)}${'☆'.repeat(3 - stars)} · ${i18n.num(state.moves)} حرکت · ${formatTime(elapsed)}`
+      : `Gereh — ${shareTitle}\n${'★'.repeat(stars)}${'☆'.repeat(3 - stars)} · ${state.moves} moves · ${formatTime(elapsed)}`;
 
     setTimeout(() => {
       const isLast = mode === 'campaign' && levelIndex >= LEVELS.length - 1;
       const isBonus = mode === 'bonus';
+      const starMarkup = [0, 1, 2]
+        .map((k) => `<span class="win-star${k < stars ? ' is-lit' : ''}" style="--i:${k}">${k < stars ? '★' : '☆'}</span>`)
+        .join('');
       openModal(`
         <h3>${t(isBonus ? 'bonus.winTitle' : 'win.title')}</h3>
         <p>${t(isBonus ? 'bonus.winSub' : 'win.sub')}</p>
-        <div class="win-stars">${'★'.repeat(stars)}${'☆'.repeat(3 - stars)}</div>
+        <div class="win-preview-wrap">
+          <div id="win-preview-slot">${shamsaPreviewSvg}</div>
+          <div class="win-preview-controls">
+            <div class="segmented shamsa__seg" id="win-preview-toggle">
+              <button type="button" data-preview="shamsa" class="is-active">${t('win.viewShamsa')}</button>
+              <button type="button" data-preview="grid">${t('win.viewGrid')}</button>
+            </div>
+            <button type="button" class="win-preview-save" id="win-save-art">⬇ ${t('win.saveArt')}</button>
+          </div>
+        </div>
+        <div class="win-stars">${starMarkup}</div>
         <div class="win-grid">
           <div><b>${formatTime(elapsed)}</b><span>${t('win.time')}</span></div>
           <div><b>${i18n.num(state.moves)}</b><span>${t('win.moves')}</span></div>
@@ -521,8 +610,10 @@ export function createApp() {
         ${newBest ? `<p style="color:var(--gold)">${t('win.newbest')}</p>` : ''}
         ${xpEarned ? `<p class="win-xp">+${i18n.num(xpEarned)} XP · ${t('win.xpEarned')}</p>` : ''}
         ${leveledUp ? `<p class="win-levelup">${t('win.levelUp', { level: i18n.num(profileAfter.level) })}</p>` : ''}
+        ${newGalleryTile ? `<p class="win-unlock">${t('win.galleryUnlocked')}: ${i18n.lang === 'fa' ? newGalleryTile.titleFa : newGalleryTile.titleEn}</p>` : ''}
         ${newlyUnlocked.length ? `<p class="win-unlock">${t('win.rewardUnlocked')}: ${unlockedText}</p>` : ''}
         <div class="modal__actions">
+          <button class="btn" data-act="share">${t('win.share')}</button>
           <button class="btn" data-act="${isBonus ? 'profile' : 'levels'}">${t(isBonus ? 'bonus.backProfile' : 'win.levels')}</button>
           <button class="btn" data-act="retry">${t('win.retry')}</button>
           ${
@@ -532,6 +623,45 @@ export function createApp() {
           }
         </div>
       `);
+      const previewSlot = modalBody.querySelector('#win-preview-slot');
+      const toggleBtns = modalBody.querySelectorAll('#win-preview-toggle button');
+      toggleBtns.forEach((btn) => {
+        btn.addEventListener('click', () => {
+          toggleBtns.forEach((b) => b.classList.remove('is-active'));
+          btn.classList.add('is-active');
+          if (previewSlot) {
+            previewSlot.innerHTML = btn.dataset.preview === 'grid' ? previewSvg : shamsaPreviewSvg;
+          }
+          audio.tap();
+        });
+      });
+      const saveArtBtn = modalBody.querySelector('#win-save-art');
+      if (saveArtBtn) {
+        saveArtBtn.addEventListener('click', () => {
+          const slug = (def?.id || 'puzzle').replace(/[^a-z0-9-]/gi, '');
+          downloadSvgAsPng(shamsaPreviewSvg, `gereh-shamsa-${slug}.png`);
+          toastMessage('shamsa.saved');
+        });
+      }
+      const shareBtn = modalBody.querySelector('[data-act="share"]');
+      if (shareBtn) {
+        shareBtn.addEventListener('click', async () => {
+          try {
+            if (navigator.share) {
+              await navigator.share({ title: t('app.title'), text: shareText });
+              return;
+            }
+          } catch {
+            // user dismissed share sheet
+          }
+          try {
+            await navigator.clipboard.writeText(shareText);
+            toastMessage('win.shared');
+          } catch {
+            toastMessage('win.shared');
+          }
+        });
+      }
       const levelsAction = modalBody.querySelector('[data-act="levels"]');
       if (levelsAction) {
         levelsAction.addEventListener('click', () => {
@@ -979,6 +1109,184 @@ export function createApp() {
       <div class="modal__actions"><button class="btn btn--primary" data-close>${t('settings.close')}</button></div>`);
   }
 
+  function openGallery() {
+    const completed = store.achievementSummary().completedChapters;
+    const cards = GALLERY_TILES.map((tile) => {
+      const unlocked = completed.includes(tile.chapter);
+      const city = i18n.lang === 'fa' ? tile.cityFa : tile.cityEn;
+      const title = i18n.lang === 'fa' ? tile.titleFa : tile.titleEn;
+      const note = unlocked
+        ? (i18n.lang === 'fa' ? tile.noteFa : tile.noteEn)
+        : t('gallery.locked', { chapter: i18n.num(tile.chapter) });
+      return `<div class="gallery-card${unlocked ? ' is-unlocked' : ' is-locked'}">
+        <div class="gallery-card__art">${medallionSvg(tile, !unlocked)}</div>
+        <div class="gallery-card__meta">
+          <span class="gallery-card__city">${city}</span>
+          <strong>${title}</strong>
+          <small>${note}</small>
+        </div>
+      </div>`;
+    }).join('');
+    openModal(`<h3>${t('gallery.title')}</h3>
+      <p class="gallery-progress">${t('gallery.progress', { done: i18n.num(completed.length), total: i18n.num(GALLERY_TILES.length) })}</p>
+      <div class="gallery-grid">${cards}</div>
+      <div class="modal__actions"><button class="btn btn--primary" data-close>${t('settings.close')}</button></div>`);
+  }
+
+  /* ── shamsa studio ───────────────────────────────── */
+  function showShamsaToast(key) {
+    if (!shamsaToastEl) return;
+    shamsaToastEl.textContent = t(key);
+    shamsaToastEl.hidden = false;
+    shamsaToastEl.style.animation = 'none';
+    void shamsaToastEl.offsetWidth;
+    shamsaToastEl.style.animation = '';
+    clearTimeout(showShamsaToast._timer);
+    showShamsaToast._timer = setTimeout(() => {
+      shamsaToastEl.hidden = true;
+    }, 1700);
+  }
+
+  function triggerDataUrlDownload(dataUrl, filename) {
+    const a = document.createElement('a');
+    a.href = dataUrl;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+  }
+
+  function downloadSvgAsPng(svgMarkup, filename) {
+    const img = new Image();
+    const encoded = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svgMarkup);
+    img.onload = () => {
+      const c = document.createElement('canvas');
+      c.width = 1024;
+      c.height = 1024;
+      const g = c.getContext('2d');
+      g.drawImage(img, 0, 0, 1024, 1024);
+      triggerDataUrlDownload(c.toDataURL('image/png'), filename);
+    };
+    img.src = encoded;
+  }
+
+  function renderShamsaSwatches() {
+    const palWrap = el('shamsa-palettes');
+    const colWrap = el('shamsa-swatches');
+    if (!palWrap || !colWrap) return;
+    palWrap.innerHTML = SHAMSA_PALETTES.map((pal, idx) =>
+      `<button type="button" class="shamsa-pal-btn${idx === activeShamsaPalette ? ' is-active' : ''}" data-pal="${idx}" title="${escapeHtml(i18n.lang === 'fa' ? pal.nameFa : pal.nameEn)}" style="background:linear-gradient(135deg,${pal.bg1},${pal.colors[0]})"></button>`
+    ).join('');
+    const currentPal = SHAMSA_PALETTES[activeShamsaPalette] || SHAMSA_PALETTES[0];
+    colWrap.innerHTML = currentPal.colors.map((hex, idx) =>
+      `<button type="button" class="shamsa-color-btn${idx === activeShamsaColor ? ' is-active' : ''}" data-col="${idx}" style="background:${hex};--sw:${hex}" aria-label="${hex}"></button>`
+    ).join('');
+    palWrap.querySelectorAll('[data-pal]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        activeShamsaPalette = Number(btn.dataset.pal);
+        activeShamsaColor = 0;
+        shamsaStudio?.setPalette(activeShamsaPalette);
+        renderShamsaSwatches();
+        audio.tap();
+      });
+    });
+    colWrap.querySelectorAll('[data-col]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        activeShamsaColor = Number(btn.dataset.col);
+        shamsaStudio?.setColor(activeShamsaColor);
+        colWrap.querySelectorAll('[data-col]').forEach((b) => b.classList.remove('is-active'));
+        btn.classList.add('is-active');
+        audio.tap();
+      });
+    });
+  }
+
+  function renderShamsaFolds() {
+    const wrap = el('shamsa-folds');
+    if (!wrap) return;
+    const current = shamsaStudio?.folds ?? 8;
+    wrap.innerHTML = SHAMSA_FOLDS.map((f) =>
+      `<button type="button" data-fold="${f}" class="${f === current ? 'is-active' : ''}">${i18n.num(f)}</button>`
+    ).join('');
+    wrap.querySelectorAll('[data-fold]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const next = Number(btn.dataset.fold);
+        shamsaStudio?.setFolds(next);
+        wrap.querySelectorAll('[data-fold]').forEach((b) => b.classList.remove('is-active'));
+        btn.classList.add('is-active');
+        audio.tap();
+      });
+    });
+  }
+
+  function openShamsaStudio() {
+    if (!shamsaCanvas) return;
+    if (!shamsaStudio) {
+      shamsaStudio = createShamsaStudio(shamsaCanvas, {
+        onWeaveNote: (rNorm) => {
+          audio.resume();
+          audio.weave(rNorm);
+        },
+        onChange: () => {
+          const undoBtn = el('shamsa-undo');
+          if (undoBtn) undoBtn.disabled = !shamsaStudio.hasStrokes;
+        },
+      });
+    }
+    if (!shamsaInitialized) {
+      shamsaInitialized = true;
+      el('shamsa-brushes')?.querySelectorAll('[data-brush]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          shamsaStudio.setBrush(btn.dataset.brush);
+          el('shamsa-brushes').querySelectorAll('[data-brush]').forEach((b) => b.classList.remove('is-active'));
+          btn.classList.add('is-active');
+          audio.tap();
+        });
+      });
+      el('shamsa-inspire')?.addEventListener('click', () => {
+        audio.resume();
+        shamsaStudio.inspire();
+      });
+      el('shamsa-spin')?.addEventListener('click', (e) => {
+        const on = shamsaStudio.toggleSpin();
+        e.currentTarget.classList.toggle('is-active', on);
+        audio.tap();
+      });
+      el('shamsa-guide')?.addEventListener('click', (e) => {
+        const on = shamsaStudio.toggleGuide();
+        e.currentTarget.classList.toggle('is-active', on);
+        audio.tap();
+      });
+      el('shamsa-undo')?.addEventListener('click', () => {
+        if (shamsaStudio.undo()) audio.undo();
+      });
+      el('shamsa-clear')?.addEventListener('click', () => {
+        shamsaStudio.clear();
+        audio.undo();
+      });
+      el('shamsa-save')?.addEventListener('click', () => {
+        if (!shamsaStudio.hasStrokes) {
+          showShamsaToast('shamsa.empty');
+          return;
+        }
+        triggerDataUrlDownload(shamsaStudio.exportPng(), `gereh-shamsa-${Date.now()}.png`);
+        showShamsaToast('shamsa.saved');
+        audio.close(1);
+      });
+      // Gift the player a breathtaking blooming rosette on very first visit!
+      setTimeout(() => {
+        if (document.querySelector('[data-screen="shamsa"]')?.classList.contains('is-active') && !shamsaStudio.hasStrokes) {
+          shamsaStudio.inspire();
+        }
+      }, 220);
+    }
+    renderShamsaSwatches();
+    renderShamsaFolds();
+    const undoBtn = el('shamsa-undo');
+    if (undoBtn) undoBtn.disabled = !shamsaStudio.hasStrokes;
+    shamsaStudio.start();
+  }
+
   /* ── settings & help ─────────────────────────────── */
   function openHelp() {
     openModal(`
@@ -1076,6 +1384,8 @@ export function createApp() {
     const lang = store.getSetting('lang', 'fa');
     const theme = store.getSetting('theme', 'dark');
     const sound = store.getSetting('sound', true);
+    const soundStyle = store.getSetting('soundStyle', 'oud');
+    const zen = store.getSetting('zen', false);
     const haptics = store.getSetting('haptics', true);
     const symbols = store.getSetting('symbols', true);
     openModal(`
@@ -1099,6 +1409,21 @@ export function createApp() {
         <div class="segmented" data-seg="sound">
           <button data-val="on" class="${sound ? 'is-active' : ''}">${t('settings.on')}</button>
           <button data-val="off" class="${sound ? '' : 'is-active'}">${t('settings.off')}</button>
+        </div>
+      </div>
+      <div class="settings-row">
+        <span>${t('settings.soundStyle')}</span>
+        <div class="segmented" data-seg="soundStyle">
+          <button data-val="oud" class="${soundStyle === 'oud' ? 'is-active' : ''}">${t('settings.soundOud')}</button>
+          <button data-val="santur" class="${soundStyle === 'santur' ? 'is-active' : ''}">${t('settings.soundSantur')}</button>
+          <button data-val="chime" class="${soundStyle === 'chime' ? 'is-active' : ''}">${t('settings.soundChime')}</button>
+        </div>
+      </div>
+      <div class="settings-row">
+        <span>${t('settings.zen')}</span>
+        <div class="segmented" data-seg="zen">
+          <button data-val="on" class="${zen ? 'is-active' : ''}">${t('settings.on')}</button>
+          <button data-val="off" class="${zen ? '' : 'is-active'}">${t('settings.off')}</button>
         </div>
       </div>
       <div class="settings-row">
@@ -1155,6 +1480,13 @@ export function createApp() {
           } else if (kind === 'sound') {
             store.setSetting('sound', value === 'on');
             updateSoundIcon();
+          } else if (kind === 'soundStyle') {
+            store.setSetting('soundStyle', value);
+            audio.resume();
+            audio.close(0);
+          } else if (kind === 'zen') {
+            store.setSetting('zen', value === 'on');
+            updateHud();
           } else if (kind === 'haptics') {
             store.setSetting('haptics', value === 'on');
           } else if (kind === 'symbols') {
@@ -1278,6 +1610,10 @@ export function createApp() {
       startSandbox();
     } else if (action === 'achievements') {
       openAchievements();
+    } else if (action === 'gallery') {
+      openGallery();
+    } else if (action === 'shamsa') {
+      showScreen('shamsa');
     } else if (action === 'back-to-menu') {
       renderMenu();
       showScreen('menu');
@@ -1324,6 +1660,11 @@ export function createApp() {
       showScreen('menu');
       return true;
     }
+    if (document.querySelector('[data-screen="shamsa"]')?.classList.contains('is-active')) {
+      renderMenu();
+      showScreen('menu');
+      return true;
+    }
     return false;
   }
 
@@ -1357,8 +1698,10 @@ export function createApp() {
   });
 
   window.addEventListener('resize', () => {
-    if (!level) return;
-    resizeBoard();
+    if (level) resizeBoard();
+    if (shamsaStudio && document.querySelector('[data-screen="shamsa"]')?.classList.contains('is-active')) {
+      shamsaStudio.resize();
+    }
   });
 
   document.addEventListener('visibilitychange', () => {

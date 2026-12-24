@@ -5,7 +5,7 @@ import { ADAPTIVE_TIERS, getAdaptiveProfile, normalizeAdaptiveHistory } from './
 const KEY = 'gereh.v1';
 const LEGACY_KEY = 'girih.v1';
 const DEFAULTS = {
-  settings: { lang: 'fa', theme: 'dark', sound: true, haptics: true, symbols: true, cosmetics: { theme: 'theme-lapis', ornament: null, avatar: 'default', badge: null } },
+  settings: { lang: 'fa', theme: 'dark', sound: true, soundStyle: 'oud', zen: false, haptics: true, symbols: true, cosmetics: { theme: 'theme-lapis', ornament: null, avatar: 'default', badge: null } },
   progress: { levels: {}, daily: {}, bonus: { done: false, bestTime: null, bestMoves: null, stars: 0 }, adaptiveHistory: [], knowledgeQuiz: { seen: [] } },
 };
 
@@ -80,6 +80,8 @@ function normalizeBackup(backup) {
   if (settings.lang !== undefined && !['fa', 'en'].includes(settings.lang)) return null;
   if (settings.theme !== undefined && !['dark', 'light'].includes(settings.theme)) return null;
   if (settings.sound !== undefined && typeof settings.sound !== 'boolean') return null;
+  if (settings.soundStyle !== undefined && !['oud', 'santur', 'chime'].includes(settings.soundStyle)) return null;
+  if (settings.zen !== undefined && typeof settings.zen !== 'boolean') return null;
   if (settings.haptics !== undefined && typeof settings.haptics !== 'boolean') return null;
   if (settings.symbols !== undefined && typeof settings.symbols !== 'boolean') return null;
 

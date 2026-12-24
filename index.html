@@ -103,6 +103,24 @@
               <span class="menu-card__cta" aria-hidden="true">←</span>
             </button>
 
+            <button class="menu-card menu-card--shamsa" type="button" data-action="shamsa">
+              <span class="menu-card__glyph menu-card__glyph--shamsa" aria-hidden="true">
+                <svg viewBox="0 0 36 36" width="26" height="26">
+                  <g fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round">
+                    <path d="M18 2 L22.5 11 L32 8.5 L26 16.5 L34 21 L25 23 L27 32 L18 26.5 L9 32 L11 23 L2 21 L10 16.5 L4 8.5 L13.5 11 Z"/>
+                    <circle cx="18" cy="18" r="5" fill="currentColor" opacity="0.3"/>
+                    <circle cx="18" cy="18" r="2.2" fill="currentColor"/>
+                  </g>
+                </svg>
+              </span>
+              <span class="menu-card__body">
+                <span class="menu-card__kicker" data-i18n="menu.shamsa.badge">جدید</span>
+                <span class="menu-card__title" data-i18n="menu.shamsa">آتلیهٔ شمسه</span>
+                <span class="menu-card__sub" data-i18n="menu.shamsa.sub">کالیدوسکوپ زنده و نوای هندسه</span>
+              </span>
+              <span class="menu-card__cta" aria-hidden="true">←</span>
+            </button>
+
             <div class="menu-grid menu-grid--secondary">
               <button class="menu-card" type="button" data-action="levels">
                 <span class="menu-card__glyph" aria-hidden="true">▦</span>
@@ -135,6 +153,14 @@
                   <span class="menu-card__sub" data-i18n="menu.achievements.sub">نشان‌ها و امتیاز تجربه</span>
                 </span>
                 <span class="menu-card__xp" id="menu-xp">۰ XP</span>
+              </button>
+              <button class="menu-card menu-card--gallery" type="button" data-action="gallery">
+                <span class="menu-card__glyph" aria-hidden="true">❖</span>
+                <span class="menu-card__body">
+                  <span class="menu-card__title" data-i18n="menu.gallery">نگارخانه</span>
+                  <span class="menu-card__sub" data-i18n="menu.gallery.sub">کاشی‌کاری‌های آزادشده</span>
+                </span>
+                <span class="menu-card__xp" id="menu-gallery">۰/۱۲</span>
               </button>
               <button class="menu-card menu-card--profile" type="button" data-action="profile">
                 <span class="menu-card__glyph" aria-hidden="true"><span id="menu-avatar">♙</span></span>
@@ -198,6 +224,8 @@
               <div class="board__toast" id="board-toast" hidden></div>
             </div>
 
+            <div class="strand-strip" id="strand-dots" aria-hidden="true"></div>
+
             <div class="game__bar">
               <button class="tool" type="button" data-action="undo" data-i18n-title="action.undo">
                 <span class="tool__glyph" aria-hidden="true">↶</span>
@@ -219,6 +247,67 @@
                 <span class="tool__glyph" aria-hidden="true">⟲</span>
                 <span class="tool__label" data-i18n="action.reset">تکرار</span>
               </button>
+            </div>
+          </div>
+        </section>
+
+        <!-- ── SHAMSA STUDIO ────────────────────────────────── -->
+        <section class="screen" data-screen="shamsa">
+          <div class="shamsa">
+            <div class="shamsa__head">
+              <button class="icon-btn" type="button" data-action="back-to-menu" aria-label="back">→</button>
+              <div class="shamsa__title">
+                <strong data-i18n="shamsa.title">آتلیهٔ شمسه</strong>
+                <small data-i18n="shamsa.sub">با انگشت بکش؛ هندسه و موسیقی با هم می‌بافند</small>
+              </div>
+              <button class="icon-btn shamsa__inspire-btn" type="button" id="shamsa-inspire">
+                <span class="icon-btn__glyph" aria-hidden="true">✺</span>
+                <span class="icon-btn__label" data-i18n="shamsa.inspire">الهام</span>
+              </button>
+            </div>
+
+            <div class="shamsa__stage" id="shamsa-wrap">
+              <canvas id="shamsa-canvas" aria-label="Shamsa kaleidoscope canvas" role="img"></canvas>
+              <div class="board__toast" id="shamsa-toast" hidden></div>
+            </div>
+
+            <div class="shamsa__controls">
+              <div class="shamsa__row shamsa__row--colors">
+                <div class="shamsa__palettes" id="shamsa-palettes"></div>
+                <div class="shamsa__swatches" id="shamsa-swatches"></div>
+              </div>
+
+              <div class="shamsa__row shamsa__row--modes">
+                <div class="segmented shamsa__seg" id="shamsa-folds" aria-label="Symmetry folds"></div>
+                <div class="segmented shamsa__seg" id="shamsa-brushes" aria-label="Brush style">
+                  <button type="button" data-brush="silk" class="is-active" data-i18n="shamsa.brushSilk">ابریشم</button>
+                  <button type="button" data-brush="jewel" data-i18n="shamsa.brushJewel">نگین</button>
+                  <button type="button" data-brush="filigree" data-i18n="shamsa.brushFiligree">تذهیب</button>
+                </div>
+              </div>
+
+              <div class="shamsa__bar">
+                <button class="tool" type="button" id="shamsa-spin">
+                  <span class="tool__glyph" aria-hidden="true">⟳</span>
+                  <span class="tool__label" data-i18n="shamsa.spin">چرخش</span>
+                </button>
+                <button class="tool is-active" type="button" id="shamsa-guide">
+                  <span class="tool__glyph" aria-hidden="true">◎</span>
+                  <span class="tool__label" data-i18n="shamsa.guide">پرگار</span>
+                </button>
+                <button class="tool" type="button" id="shamsa-undo">
+                  <span class="tool__glyph" aria-hidden="true">↶</span>
+                  <span class="tool__label" data-i18n="action.undo">بازگشت</span>
+                </button>
+                <button class="tool" type="button" id="shamsa-clear">
+                  <span class="tool__glyph" aria-hidden="true">⟲</span>
+                  <span class="tool__label" data-i18n="shamsa.clear">پاک</span>
+                </button>
+                <button class="tool tool--accent" type="button" id="shamsa-save">
+                  <span class="tool__glyph" aria-hidden="true">⬇</span>
+                  <span class="tool__label" data-i18n="shamsa.save">ذخیره</span>
+                </button>
+              </div>
             </div>
           </div>
         </section>
