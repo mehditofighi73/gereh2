@@ -5,7 +5,7 @@ import { ADAPTIVE_TIERS, getAdaptiveProfile, normalizeAdaptiveHistory } from './
 const KEY = 'gereh.v1';
 const LEGACY_KEY = 'girih.v1';
 const DEFAULTS = {
-  settings: { lang: 'fa', theme: 'dark', sound: true, soundStyle: 'oud', zen: false, haptics: true, symbols: true, cosmetics: { theme: 'theme-lapis', ornament: null, avatar: 'default', badge: null } },
+  settings: { lang: 'fa', theme: 'dark', sound: true, soundStyle: 'oud', zen: false, haptics: true, symbols: true, colorblind: false, tutorialDone: false, cosmetics: { theme: 'theme-lapis', ornament: null, avatar: 'default', badge: null } },
   progress: { levels: {}, daily: {}, bonus: { done: false, bestTime: null, bestMoves: null, stars: 0 }, adaptiveHistory: [], knowledgeQuiz: { seen: [] } },
 };
 
@@ -84,6 +84,8 @@ function normalizeBackup(backup) {
   if (settings.zen !== undefined && typeof settings.zen !== 'boolean') return null;
   if (settings.haptics !== undefined && typeof settings.haptics !== 'boolean') return null;
   if (settings.symbols !== undefined && typeof settings.symbols !== 'boolean') return null;
+  if (settings.colorblind !== undefined && typeof settings.colorblind !== 'boolean') return null;
+  if (settings.tutorialDone !== undefined && typeof settings.tutorialDone !== 'boolean') return null;
 
   const levels = {};
   for (const [id, entry] of Object.entries(backup.progress.levels)) {
@@ -127,8 +129,12 @@ function normalizeBackup(backup) {
       lang: settings.lang ?? DEFAULTS.settings.lang,
       theme: settings.theme ?? DEFAULTS.settings.theme,
       sound: settings.sound ?? DEFAULTS.settings.sound,
+      soundStyle: settings.soundStyle ?? DEFAULTS.settings.soundStyle,
+      zen: settings.zen ?? DEFAULTS.settings.zen,
       haptics: settings.haptics ?? DEFAULTS.settings.haptics,
       symbols: settings.symbols ?? DEFAULTS.settings.symbols,
+      colorblind: settings.colorblind ?? DEFAULTS.settings.colorblind,
+      tutorialDone: settings.tutorialDone ?? DEFAULTS.settings.tutorialDone,
       cosmetics: normalizeCosmetics(settings.cosmetics, progress),
     },
     progress,
@@ -153,11 +159,19 @@ export function createStore(storage = globalThis.localStorage) {
         progress.bonus = normalizeBonusProgress(undefined);
       }
       const settings = isRecord(parsed.settings) ? parsed.settings : {};
+      const hasCompletedLevels = Object.values(progress.levels).some((entry) => entry?.done);
+      const tutorialDone = settings.tutorialDone === undefined ? hasCompletedLevels : Boolean(settings.tutorialDone);
       data = {
-        settings: { ...DEFAULTS.settings, ...settings, cosmetics: normalizeCosmetics(settings.cosmetics, progress) },
+        settings: {
+          ...DEFAULTS.settings,
+          ...settings,
+          colorblind: Boolean(settings.colorblind),
+          tutorialDone,
+          cosmetics: normalizeCosmetics(settings.cosmetics, progress),
+        },
         progress,
       };
-      migrated = !storage?.getItem(KEY);
+      migrated = !storage?.getItem(KEY) || settings.tutorialDone === undefined;
     }
   } catch {
     data = clone(DEFAULTS);

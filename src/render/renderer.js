@@ -1,5 +1,6 @@
 import { STRAND_COLORS } from './theme.js';
 import { drawSymbol } from './symbols.js';
+import { drawStrandPattern, drawEndpointCue } from './patterns.js';
 
 const TAU = Math.PI * 2;
 
@@ -303,8 +304,9 @@ export function createRenderer(canvas) {
     }
   }
 
-  function drawStrands(state, theme, t) {
+  function drawStrands(state, theme, t, colorblind = false) {
     const { cell } = layout;
+    const isLight = theme.ink === '#23201a';
     for (let c = 0; c < state.colors; c++) {
       const strand = state.strands[c];
       if (!strand || strand.length === 0) continue;
@@ -313,9 +315,13 @@ export function createRenderer(canvas) {
       const prefillLen = prefill.length;
       const complete = strandHasAllDots(state, c);
 
-      // soft shadow underneath gives the ribbons depth
-      strokeStrand(strand, 'rgba(0,0,0,0.35)', cell * 0.5);
-      strokeStrand(strand, 'rgba(0,0,0,0.22)', cell * 0.44);
+      // soft shadow underneath gives the ribbons depth (stronger outer contrast halo in colorblind mode)
+      if (colorblind) {
+        strokeStrand(strand, isLight ? 'rgba(20,24,36,0.45)' : 'rgba(0,0,0,0.52)', cell * 0.54);
+      } else {
+        strokeStrand(strand, 'rgba(0,0,0,0.35)', cell * 0.5);
+        strokeStrand(strand, 'rgba(0,0,0,0.22)', cell * 0.44);
+      }
 
       if (prefillLen && strand.length > prefillLen) {
         // gilded inlay: the first tiles are already laid for the player
@@ -325,11 +331,15 @@ export function createRenderer(canvas) {
         strokeStrand(strand, color, cell * 0.38, { glow: complete });
       }
 
-      // thread highlight down the middle of the ribbon (drawn above glow so it stays crisp)
-      strokeStrand(strand, complete ? 'rgba(255,255,255,0.48)' : 'rgba(255,255,255,0.2)', cell * 0.09);
+      if (colorblind && strand.length >= 2) {
+        drawStrandPattern(ctx, strand.map(centerOf), c, color, cell, { lightTheme: isLight });
+      } else {
+        // thread highlight down the middle of the ribbon (drawn above glow so it stays crisp)
+        strokeStrand(strand, complete ? 'rgba(255,255,255,0.48)' : 'rgba(255,255,255,0.2)', cell * 0.09);
+      }
 
       // traveling silk glint along completed strands
-      if (complete && strand.length >= 2 && !reducedMotion()) {
+      if (complete && strand.length >= 2 && !reducedMotion() && !colorblind) {
         const prog = ((t / 2200) + c * 0.23) % 1;
         const pos = prog * (strand.length - 1);
         const i0 = Math.floor(pos);
@@ -366,16 +376,19 @@ export function createRenderer(canvas) {
     return state.dotCells[color].every((d) => set.has(d));
   }
 
-  function drawDots(state, theme, t, symbols = false) {
+  function drawDots(state, theme, t, symbols = false, colorblind = false) {
     const { cell } = layout;
+    const showSymbols = symbols || colorblind;
     for (let c = 0; c < state.colors; c++) {
       const color = STRAND_COLORS[c % STRAND_COLORS.length];
       const complete = strandHasAllDots(state, c);
-      for (const dot of state.dotCells[c]) {
+      state.dotCells[c].forEach((dot, dotIndex) => {
         const [cx, cy] = centerOf(dot);
         const pulse = complete ? 1 : 1 + Math.sin(t / 420 + dot) * 0.04;
-        const r = cell * (symbols ? 0.235 : 0.205) * pulse;
-        if (complete) {
+        const r = cell * (showSymbols ? 0.235 : 0.205) * pulse;
+        if (colorblind) {
+          drawEndpointCue(ctx, cx, cy, r, dotIndex === 0, color, theme.gold);
+        } else if (complete) {
           ctx.save();
           ctx.beginPath();
           ctx.arc(cx, cy, r + Math.max(3, cell * 0.075), 0, TAU);
@@ -398,7 +411,7 @@ export function createRenderer(canvas) {
         ctx.strokeStyle = theme.gold;
         ctx.lineWidth = Math.max(1.4, cell * 0.042);
         ctx.stroke();
-        if (symbols) {
+        if (showSymbols) {
           drawSymbol(ctx, c, cx, cy, r * 0.56);
         } else {
           ctx.beginPath();
@@ -406,7 +419,7 @@ export function createRenderer(canvas) {
           ctx.fillStyle = 'rgba(255,255,255,0.5)';
           ctx.fill();
         }
-      }
+      });
     }
   }
 
@@ -540,8 +553,8 @@ export function createRenderer(canvas) {
     drawBoardFrame(theme);
     drawBoardOrnament(opts.ornament);
     drawCells(state, theme, t);
-    drawStrands(state, theme, t);
-    drawDots(state, theme, t, opts.symbols === true);
+    drawStrands(state, theme, t, opts.colorblind === true);
+    drawDots(state, theme, t, opts.symbols === true, opts.colorblind === true);
     drawHint(opts.hint, theme, t);
     drawRipples(dt);
     drawParticles(dt);

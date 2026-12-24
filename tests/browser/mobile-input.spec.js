@@ -79,6 +79,8 @@ async function touchSequence(page, cells) {
 test('action buttons show localized labels and the about dialog follows the selected language', async ({ page }) => {
   await page.setViewportSize({ width: 320, height: 720 });
   await page.goto('/');
+  await page.locator('#tutorial-skip').click();
+  await expect(page.locator('[data-screen="menu"]')).toHaveClass(/is-active/);
 
   await expect(page.locator('#btn-lang .icon-btn__label')).toHaveText('زبان');
   await expect(page.locator('#btn-theme .icon-btn__label')).toHaveText('پوسته');
@@ -88,7 +90,7 @@ test('action buttons show localized labels and the about dialog follows the sele
 
   await page.locator('#btn-about').click();
   await expect(page.locator('#modal-body h3')).toHaveText('دربارهٔ گره');
-  await expect(page.locator('#modal-body')).toContainText('نسخهٔ 1.6.0');
+  await expect(page.locator('#modal-body')).toContainText('نسخهٔ 1.8.0');
   await expect(page.locator('#modal-body')).toContainText('مهدی توفیقی نعیم');
   await expect(page.locator('#modal-body a[href="https://github.com/mehditofighi73"]')).toBeVisible();
   await expect(page.locator('#modal-body a[href="https://github.com/mehditofighi73/gereh-android"]')).toBeVisible();
@@ -115,6 +117,7 @@ test('action buttons show localized labels and the about dialog follows the sele
 
 test('mobile touch jump visits every intermediate cell and closes a strand once', async ({ page }) => {
   await page.goto('/');
+  await page.locator('#tutorial-skip').click();
   await expect(page.locator('[data-screen="menu"]')).toHaveClass(/is-active/);
   await page.locator('[data-action="play"]').click();
   await expect(page.locator('[data-screen="game"]')).toHaveClass(/is-active/);
@@ -151,6 +154,7 @@ test('mobile touch jump visits every intermediate cell and closes a strand once'
 
 test('mobile fast drag stops at a wall instead of skipping over it', async ({ page }) => {
   await page.goto('/');
+  await page.locator('#tutorial-skip').click();
   await page.evaluate(() => {
     window.__gereh.startLevel(-1, 'sandbox', {
       id: 'mobile-wall-test',
@@ -181,6 +185,7 @@ test('mobile fast drag stops at a wall instead of skipping over it', async ({ pa
 
 test('mobile touch can resume around a wall without lifting the finger', async ({ page }) => {
   await page.goto('/');
+  await page.locator('#tutorial-skip').click();
   await page.evaluate(() => {
     window.__gereh.startLevel(-1, 'sandbox', {
       id: 'mobile-wall-resume-test',
@@ -212,6 +217,7 @@ test('mobile touch can resume around a wall without lifting the finger', async (
 test('knowledge assist completes one knot in early chapters and two in later chapters', async ({ page }) => {
   await page.addInitScript(() => { Math.random = () => 0; });
   await page.goto('/');
+  await page.locator('#tutorial-skip').click();
   await page.locator('[data-action="play"]').click();
   await expect(page.locator('#btn-knowledge-assist')).toBeEnabled();
   await page.locator('#btn-knowledge-assist').click();
@@ -261,6 +267,7 @@ test('knowledge assist completes one knot in early chapters and two in later cha
 
 test('knowledge quiz consumes a timed-out question and selects a different one next', async ({ page }) => {
   await page.goto('/');
+  await page.locator('#tutorial-skip').click();
   await page.locator('[data-action="play"]').click();
   await page.locator('#btn-knowledge-assist').click();
   await page.locator('[data-knowledge-category="science-tech"]').click();
@@ -293,8 +300,29 @@ test('about updater checks GitHub and navigates to the exact latest stable APK a
   }));
   await page.route(apkUrl, (route) => route.abort());
   await page.goto('/');
+  await page.locator('#tutorial-skip').click();
   await page.locator('#btn-about').click();
   const downloadRequest = page.waitForRequest((request) => request.url() === apkUrl);
   await page.locator('#about-update').click();
   await downloadRequest;
 });
+
+test('first launch opens interactive tutorial, replay works from settings, and color accessibility toggles cleanly', async ({ page }) => {
+  await page.goto('/');
+  await expect(page.locator('[data-screen="tutorial"]')).toHaveClass(/is-active/);
+  await expect(page.locator('#tutorial-next')).toBeDisabled();
+  await page.locator('#tutorial-skip').click();
+  await expect(page.locator('[data-screen="menu"]')).toHaveClass(/is-active/);
+
+  // Reopen tutorial from Settings and toggle Color Accessibility Mode
+  await page.locator('#btn-settings').click();
+  const cbSeg = page.locator('[data-seg="colorblind"]');
+  await cbSeg.locator('[data-val="on"]').click();
+  const stored = await page.evaluate(() => JSON.parse(localStorage.getItem('gereh.v1')).settings);
+  expect(stored.colorblind).toBe(true);
+  expect(stored.tutorialDone).toBe(true);
+  await page.locator('[data-act="replay-tutorial"]').click();
+  await expect(page.locator('[data-screen="tutorial"]')).toHaveClass(/is-active/);
+  await expect(page.locator('#tutorial-step-label')).toContainText('۱');
+});
+

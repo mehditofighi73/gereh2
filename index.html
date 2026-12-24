@@ -311,6 +311,47 @@
             </div>
           </div>
         </section>
+
+        <!-- ── INTERACTIVE TUTORIAL ─────────────────────────── -->
+        <section class="screen" data-screen="tutorial">
+          <div class="tutorial">
+            <div class="tutorial__head">
+              <div class="tutorial__heading">
+                <strong data-i18n="tutorial.title">آموزش کوتاه گره</strong>
+                <small id="tutorial-step-label">گام ۱ از ۳</small>
+              </div>
+              <button class="btn btn--ghost tutorial__skip" type="button" id="tutorial-skip" data-i18n="tutorial.skip">رد کردن آموزش</button>
+            </div>
+
+            <div class="tutorial__steps" id="tutorial-steps" aria-hidden="true">
+              <span class="tutorial__dot is-active"></span>
+              <span class="tutorial__dot"></span>
+              <span class="tutorial__dot"></span>
+            </div>
+
+            <div class="tutorial__card">
+              <h2 id="tutorial-step-title">—</h2>
+              <p id="tutorial-step-body">—</p>
+              <div class="tutorial__prompt" id="tutorial-feedback" role="status" aria-live="polite">—</div>
+            </div>
+
+            <div class="tutorial__stage" id="tutorial-wrap">
+              <canvas id="tutorial-canvas" aria-label="Interactive tutorial board" role="img"></canvas>
+            </div>
+
+            <div class="tutorial__bar">
+              <button class="tool" type="button" id="tutorial-undo">
+                <span class="tool__glyph" aria-hidden="true">↶</span>
+                <span class="tool__label" data-i18n="tutorial.undo">بازگشت</span>
+              </button>
+              <button class="tool" type="button" id="tutorial-reset">
+                <span class="tool__glyph" aria-hidden="true">⟲</span>
+                <span class="tool__label" data-i18n="tutorial.reset">از نو</span>
+              </button>
+              <button class="btn btn--primary tutorial__next" type="button" id="tutorial-next" disabled>گام بعدی</button>
+            </div>
+          </div>
+        </section>
       </main>
     </div>
 
