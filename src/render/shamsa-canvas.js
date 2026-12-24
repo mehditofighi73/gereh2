@@ -34,10 +34,15 @@ export function createShamsaStudio(canvas, hooks = {}) {
   let lastNoteAt = 0;
   let redrawLayerNeeded = true;
 
-  const reducedMotion = () =>
-    typeof window !== 'undefined' &&
-    typeof window.matchMedia === 'function' &&
-    window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  let explicitReducedMotion = null;
+  const reducedMotion = () => {
+    if (typeof explicitReducedMotion === 'boolean') return explicitReducedMotion;
+    return (
+      typeof window !== 'undefined' &&
+      typeof window.matchMedia === 'function' &&
+      window.matchMedia('(prefers-reduced-motion: reduce)').matches
+    );
+  };
 
   const currentPalette = () => SHAMSA_PALETTES[paletteIndex] || SHAMSA_PALETTES[0];
   const currentColor = () => {
@@ -513,6 +518,7 @@ export function createShamsaStudio(canvas, hooks = {}) {
     setBrush,
     toggleSpin,
     toggleGuide,
+    setReducedMotion(value) { explicitReducedMotion = typeof value === 'boolean' ? value : null; },
     exportPng,
     get hasStrokes() { return strokes.length > 0; },
     get palette() { return currentPalette(); },

@@ -237,6 +237,7 @@ const STRINGS = {
     'toast.hintConflict': 'خطِ نشان‌داده‌شده جلوی حل شدن را می‌گیرد؛ آن را دوباره بکش.',
     'toast.backupImported': 'پیشرفت بازی بازیابی شد.',
     'toast.backupInvalid': 'فایل پشتیبان معتبر نیست.',
+    'toast.backupTooLarge': 'حجم فایل پشتیبان بیش از حد مجاز است.',
     'toast.exportFailed': 'خروجی تصویر ناموفق بود.',
     'toast.shareFailed': 'اشتراک‌گذاری ناموفق بود.',
 
@@ -358,6 +359,10 @@ const STRINGS = {
     'win.openWorkshop': 'کارگاه گره',
     'win.newKnotworkTile': 'قطعهٔ جدید در جهان گره‌ها آزاد شد',
     'win.nextLive': 'معمای زندهٔ بعدی',
+    'a11y.menu': 'بازگشت به منوی اصلی',
+    'a11y.back': 'بازگشت',
+    'a11y.close': 'بستن پنجره',
+    'a11y.board': 'صفحهٔ بازی گره',
   },
   en: {
     'app.title': 'Gereh',
@@ -597,6 +602,7 @@ const STRINGS = {
     'toast.hintConflict': 'The outlined line blocks the solution — redraw it.',
     'toast.backupImported': 'Your progress has been restored.',
     'toast.backupInvalid': 'This backup file is not valid.',
+    'toast.backupTooLarge': 'The backup file is too large.',
     'toast.exportFailed': 'Could not export the image.',
     'toast.shareFailed': 'Could not share right now.',
 
@@ -720,6 +726,10 @@ const STRINGS = {
     'win.openWorkshop': 'Knot Workshop',
     'win.newKnotworkTile': 'New tile unlocked in Knotwork World',
     'win.nextLive': 'Next live puzzle',
+    'a11y.menu': 'Back to main menu',
+    'a11y.back': 'Back',
+    'a11y.close': 'Close dialog',
+    'a11y.board': 'Gereh puzzle board',
   },
 };
 

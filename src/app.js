@@ -37,7 +37,7 @@ import {
 import { contrastInkForHex } from './render/patterns.js';
 import { createI18n } from './i18n.js';
 import { refreshSettingsLanguage } from './ui/settings-language.js';
-import { createStore } from './store.js';
+import { createStore, MAX_BACKUP_BYTES, parseBackupJson } from './store.js';
 import { createAudio } from './audio.js';
 import { VERSION } from './version.js';
 import { fetchLatestAndroidRelease, findLatestAndroidAsset, compareVersions } from './core/release-update.js';
@@ -46,9 +46,9 @@ import { exportBackupFile, downloadTextFile, isShareCancelled } from './backup-e
 import { navigateBackFromGame } from './screens/navigation.js';
 import { renderMirrorLevelsScreen } from './screens/mirror.js';
 import { exportImageDataUrl, sharePlainText, svgMarkupToPngDataUrl } from './screens/media-export.js';
+import { resolveEffectiveReducedMotion } from './core/reduced-motion.js';
+import { computeBoardProgress, formatElapsedTime } from './screens/hud.js';
 import { actionTrigger } from './ui/action-target.js';
-import { pickKnowledgeQuestion, getKnowledgeCategoryProgress } from './core/knowledge-quiz.js';
-import KNOWLEDGE_DATA from './data/knowledge-questions.json' with { type: 'json' };
 import {
   KNOTWORK_PALETTES,
   KNOTWORK_BACKGROUNDS,
@@ -108,6 +108,7 @@ export function createApp() {
   let tutorialLastFrame = 0;
   let tutorialDragging = false;
   let tutorialLastCell = -1;
+  let activeTutorialPointerId = null;
   let tutorialTracker = { retracted: false, undone: false };
   let tutorialComplete = false;
 
@@ -159,6 +160,20 @@ export function createApp() {
 
   /* ── helpers ─────────────────────────────────────── */
   const t = (key, vars) => i18n.t(key, vars);
+  const effectiveReducedMotion = () => resolveEffectiveReducedMotion({
+    hasExplicit: store.hasExplicitSetting('reducedMotion'),
+    savedValue: store.getSetting('reducedMotion', false),
+  });
+  let knowledgeQuizPromise = null;
+  const loadKnowledgeModule = () => {
+    if (!knowledgeQuizPromise) {
+      knowledgeQuizPromise = import('./core/knowledge-quiz.js').catch((err) => {
+        knowledgeQuizPromise = null;
+        throw err;
+      });
+    }
+    return knowledgeQuizPromise;
+  };
 
   function showScreen(name) {
     document.querySelectorAll('.screen').forEach((s) => {
@@ -201,6 +216,8 @@ export function createApp() {
     if (store.getSetting('haptics', true)) triggerHaptic(kind);
   }
 
+  let lastFocusedEl = null;
+
   function toastMessage(key, vars) {
     toast.textContent = t(key, vars);
     toast.hidden = false;
@@ -210,13 +227,20 @@ export function createApp() {
     clearTimeout(toastMessage._timer);
     toastMessage._timer = setTimeout(() => {
       toast.hidden = true;
-    }, 1700);
+    }, 2200);
   }
 
   function openModal(html) {
+    if (modal.hidden && document.activeElement instanceof HTMLElement) {
+      lastFocusedEl = document.activeElement;
+    }
     modalBody.innerHTML = html;
     modal.hidden = false;
     modalBody.querySelectorAll('[data-close]').forEach((b) => b.addEventListener('click', closeModal));
+    const panel = modal.querySelector('.modal__panel');
+    if (panel && typeof panel.focus === 'function') {
+      panel.focus({ preventScroll: true });
+    }
   }
 
   function closeModal() {
@@ -227,6 +251,10 @@ export function createApp() {
     activeKnowledgeCategory = null;
     modal.hidden = true;
     modalBody.innerHTML = '';
+    if (lastFocusedEl && typeof lastFocusedEl.focus === 'function' && lastFocusedEl.isConnected) {
+      lastFocusedEl.focus({ preventScroll: true });
+    }
+    lastFocusedEl = null;
   }
 
   modal.querySelector('.modal__scrim').addEventListener('click', closeModal);
@@ -481,17 +509,10 @@ export function createApp() {
     if (undoBtn) undoBtn.disabled = state.history.length === 0;
     if (redoBtn) redoBtn.disabled = state.future.length === 0;
 
-    let playable = 0;
-    let filled = 0;
-    for (let i = 0; i < state.occupancy.length; i++) {
-      if (state.walls[i]) continue;
-      playable++;
-      if (state.occupancy[i] >= 0) filled++;
-    }
-    const fillRatio = playable ? filled / playable : 0;
+    const { ratio: fillRatio, percent: pct } = computeBoardProgress(state);
     const gameFill = el('game-progress-fill');
     if (gameFill) {
-      gameFill.style.transform = `scaleX(${Math.max(0, Math.min(1, fillRatio))})`;
+      gameFill.style.transform = `scaleX(${fillRatio})`;
       gameFill.classList.toggle('is-complete', fillRatio >= 1 && won);
     }
     let completeStrands = 0;
@@ -512,18 +533,13 @@ export function createApp() {
       const html = swatches.join('');
       if (strandStrip.innerHTML !== html) strandStrip.innerHTML = html;
     }
-    const pct = Math.round(fillRatio * 100);
     const metaText = `${gameBaseMeta} · ${t('game.strands', { done: i18n.num(completeStrands), total: i18n.num(state.colors) })} · ${i18n.num(pct)}%`;
     const metaEl = el('game-meta');
     if (metaEl && metaEl.textContent !== metaText) metaEl.textContent = metaText;
   }
 
   function formatTime(ms) {
-    const total = Math.floor(ms / 1000);
-    const m = Math.floor(total / 60);
-    const s = total % 60;
-    const str = m + ':' + String(s).padStart(2, '0');
-    return i18n.lang === 'fa' ? str.replace(/[0-9]/g, (d) => '۰۱۲۳۴۵۶۷۸۹'[Number(d)]) : str;
+    return i18n.num(formatElapsedTime(ms));
   }
 
   function activeRendererTheme() {
@@ -553,7 +569,7 @@ export function createApp() {
           ornament: cosmetics.ornament,
           symbols: store.getSetting('symbols', true),
           colorblind: store.getSetting('colorblind', false),
-          reducedMotion: store.getSetting('reducedMotion', false),
+          reducedMotion: effectiveReducedMotion(),
         });
         if (hint && performance.now() > hint.until) hint = null;
       }
@@ -576,11 +592,17 @@ export function createApp() {
   }
 
   let lastDragCell = -1;
+  let activePointerId = null;
 
   canvas.addEventListener('pointerdown', (event) => {
     if (!state || won) return;
+    if (event.isPrimary === false || activePointerId !== null) return;
     audio.resume();
-    canvas.setPointerCapture(event.pointerId);
+    try {
+      canvas.setPointerCapture(event.pointerId);
+    } catch {
+      // Some Android WebViews throw on synthetic or cancelled pointers.
+    }
     const cell = cellFromEvent(event);
     const res = pressCell(state, cell);
     if (!res.ok) {
@@ -589,6 +611,7 @@ export function createApp() {
       playError();
       return;
     }
+    activePointerId = event.pointerId;
     dragging = true;
     const prefill = state.prefill[res.color];
     lastDragCell = prefill?.length ? prefill[prefill.length - 1] : cell;
@@ -608,6 +631,7 @@ export function createApp() {
 
   canvas.addEventListener('pointermove', (event) => {
     if (!dragging || !state || !state.pending) return;
+    if (activePointerId !== null && event.pointerId !== activePointerId) return;
     const samples = typeof event.getCoalescedEvents === 'function'
       ? event.getCoalescedEvents()
       : [];
@@ -657,11 +681,12 @@ export function createApp() {
     }
   });
 
-  const stopDrag = () => {
-    if (!state) return;
+  const stopDrag = (event) => {
+    if (event && activePointerId !== null && event.pointerId !== undefined && event.pointerId !== activePointerId) return;
+    activePointerId = null;
     dragging = false;
     lastDragCell = -1;
-    endStroke(state);
+    if (state) endStroke(state);
   };
   canvas.addEventListener('pointerup', stopDrag);
   canvas.addEventListener('pointercancel', stopDrag);
@@ -1008,6 +1033,7 @@ export function createApp() {
   function doUndo() {
     if (!state) return;
     if (undo(state)) {
+      hint = null;
       symmetryViolations = [];
       audio.undo();
       updateHud();
@@ -1017,6 +1043,7 @@ export function createApp() {
   function doRedo() {
     if (!state) return;
     if (redo(state)) {
+      hint = null;
       symmetryViolations = [];
       audio.place(3);
       updateHud();
@@ -1059,7 +1086,7 @@ export function createApp() {
     })[char]);
   }
 
-  function openKnowledgeCategories() {
+  async function openKnowledgeCategories() {
     if (!state || !level || mode !== 'campaign' || level.chapter < 1 || level.chapter > CHAPTERS.length) {
       toastMessage('toast.knowledgeUnavailable');
       return;
@@ -1074,9 +1101,16 @@ export function createApp() {
       return;
     }
 
+    let quizMod;
+    try {
+      quizMod = await loadKnowledgeModule();
+    } catch {
+      toastMessage('toast.knowledgeUnavailable');
+      return;
+    }
     const seen = store.knowledgeQuizSeenIds();
-    const categories = KNOWLEDGE_DATA.categories.map((category) => {
-      const progress = getKnowledgeCategoryProgress(category.id, seen);
+    const categories = quizMod.KNOWLEDGE_CATEGORIES.map((category) => {
+      const progress = quizMod.getKnowledgeCategoryProgress(category.id, seen);
       const title = i18n.lang === 'fa' ? category.titleFa : category.titleEn;
       return `
         <button class="knowledge-category" type="button" data-knowledge-category="${category.id}" ${progress.complete ? 'disabled' : ''}>
@@ -1101,10 +1135,17 @@ export function createApp() {
     });
   }
 
-  function startKnowledgeQuestion(categoryId) {
+  async function startKnowledgeQuestion(categoryId) {
     if (timerId) clearInterval(timerId);
     timerId = null;
-    const question = pickKnowledgeQuestion(categoryId, store.knowledgeQuizSeenIds());
+    let quizMod;
+    try {
+      quizMod = await loadKnowledgeModule();
+    } catch {
+      toastMessage('toast.knowledgeUnavailable');
+      return;
+    }
+    const question = quizMod.pickKnowledgeQuestion(categoryId, store.knowledgeQuizSeenIds());
     if (!question) {
       openKnowledgeCategories();
       return;
@@ -1481,7 +1522,7 @@ export function createApp() {
         const next = store.updateKnotworkPrefs(patch);
         knotworkView?.setData({
           unlockedIds: store.knotworkUnlocks().unlockedIds,
-          prefs: { ...next, reducedMotion: store.getSetting('reducedMotion', false) },
+          prefs: { ...next, reducedMotion: effectiveReducedMotion() },
         });
         audio.select();
         renderKnotworkPanel();
@@ -1524,7 +1565,7 @@ export function createApp() {
       });
       knotworkView?.setData({
         unlockedIds: store.knotworkUnlocks().unlockedIds,
-        prefs: { ...next, reducedMotion: store.getSetting('reducedMotion', false) },
+        prefs: { ...next, reducedMotion: effectiveReducedMotion() },
       });
       audio.select();
     }));
@@ -1579,7 +1620,7 @@ export function createApp() {
     knotworkView.setData({
       catalog: KNOTWORK_TILES,
       unlockedIds: unlocks.unlockedIds,
-      prefs: { ...prefs, reducedMotion: store.getSetting('reducedMotion', false) },
+      prefs: { ...prefs, reducedMotion: effectiveReducedMotion() },
     });
     renderKnotworkMeta();
     renderKnotworkPanel();
@@ -2165,6 +2206,7 @@ export function createApp() {
     }
     renderShamsaSwatches();
     renderShamsaFolds();
+    shamsaStudio?.setReducedMotion(effectiveReducedMotion());
     const undoBtn = el('shamsa-undo');
     if (undoBtn) undoBtn.disabled = !shamsaStudio.hasStrokes;
     shamsaStudio.start();
@@ -2207,7 +2249,7 @@ export function createApp() {
           ornament: null,
           symbols: store.getSetting('symbols', true),
           colorblind: store.getSetting('colorblind', false),
-          reducedMotion: store.getSetting('reducedMotion', false),
+          reducedMotion: effectiveReducedMotion(),
         });
       }
       tutorialRaf = requestAnimationFrame(frame);
@@ -2279,8 +2321,13 @@ export function createApp() {
 
     tutorialCanvas.addEventListener('pointerdown', (event) => {
       if (!tutorialState || tutorialComplete) return;
+      if (event.isPrimary === false || activeTutorialPointerId !== null) return;
       audio.resume();
-      tutorialCanvas.setPointerCapture(event.pointerId);
+      try {
+        tutorialCanvas.setPointerCapture(event.pointerId);
+      } catch {
+        // Ignore capture errors on synthetic pointers.
+      }
       const cell = tutorialCellFromEvent(event);
       const res = pressCell(tutorialState, cell);
       if (!res.ok) {
@@ -2288,12 +2335,14 @@ export function createApp() {
         tutorialRenderer?.bump(0.5);
         return;
       }
+      activeTutorialPointerId = event.pointerId;
       tutorialDragging = true;
       tutorialLastCell = cell;
     });
 
     tutorialCanvas.addEventListener('pointermove', (event) => {
       if (!tutorialDragging || !tutorialState || !tutorialState.pending) return;
+      if (activeTutorialPointerId !== null && event.pointerId !== activeTutorialPointerId) return;
       const samples = typeof event.getCoalescedEvents === 'function' ? event.getCoalescedEvents() : [];
       const points = samples.length ? [...samples, event] : [event];
       for (const sample of points) {
@@ -2332,11 +2381,12 @@ export function createApp() {
       }
     });
 
-    const stopTutorialDrag = () => {
-      if (!tutorialState) return;
+    const stopTutorialDrag = (event) => {
+      if (event && event.pointerId !== undefined && activeTutorialPointerId !== null && event.pointerId !== activeTutorialPointerId) return;
+      activeTutorialPointerId = null;
       tutorialDragging = false;
       tutorialLastCell = -1;
-      endStroke(tutorialState);
+      if (tutorialState) endStroke(tutorialState);
     };
     tutorialCanvas.addEventListener('pointerup', stopTutorialDrag);
     tutorialCanvas.addEventListener('pointercancel', stopTutorialDrag);
@@ -2492,7 +2542,7 @@ export function createApp() {
     const haptics = store.getSetting('haptics', true);
     const symbols = store.getSetting('symbols', true);
     const colorblind = store.getSetting('colorblind', false);
-    const reducedMotionPref = store.getSetting('reducedMotion', false);
+    const reducedMotionPref = effectiveReducedMotion();
     openModal(`
       <h3>${t('settings.title')}</h3>
       <div class="settings-row">
@@ -2624,6 +2674,7 @@ export function createApp() {
             updateHud();
           } else if (kind === 'reducedMotion') {
             store.setSetting('reducedMotion', value === 'on');
+            shamsaStudio?.setReducedMotion(value === 'on');
             knotworkView?.setData({
               unlockedIds: store.knotworkUnlocks().unlockedIds,
               prefs: { ...store.knotworkState(), reducedMotion: value === 'on' },
@@ -2744,12 +2795,17 @@ export function createApp() {
     const file = event.target.files?.[0];
     event.target.value = '';
     if (!file) return;
+    if (file.size > MAX_BACKUP_BYTES) {
+      toastMessage('toast.backupTooLarge');
+      return;
+    }
     try {
-      const backup = JSON.parse(await file.text());
-      if (!store.importData(backup)) throw new Error('invalid backup');
+      const backup = parseBackupJson(await file.text(), MAX_BACKUP_BYTES);
+      if (!backup || !store.importData(backup)) throw new Error('invalid backup');
       i18n.setLang(store.getSetting('lang', 'fa'));
       applyTheme();
       updateSoundIcon();
+      shamsaStudio?.setReducedMotion(effectiveReducedMotion());
       renderMenu();
       renderLevels(currentChapter);
       renderMirrorLevels(currentMirrorVariant);
@@ -2940,13 +2996,26 @@ export function createApp() {
     renderDailyHub();
   });
 
+  const cancelActiveDrags = () => {
+    stopDrag();
+    activeTutorialPointerId = null;
+    tutorialDragging = false;
+    tutorialLastCell = -1;
+    if (tutorialState) endStroke(tutorialState);
+  };
+
+  window.addEventListener('blur', cancelActiveDrags);
+
   document.addEventListener('visibilitychange', () => {
     if (!document.hidden && activeKnowledgeQuestion) updateKnowledgeTimer();
     const gameActive = document.querySelector('[data-screen="game"]').classList.contains('is-active');
-    if (document.hidden && startedAt && !won) {
-      elapsed = performance.now() - startedAt;
-      startedAt = 0;
-      updateHud();
+    if (document.hidden) {
+      cancelActiveDrags();
+      if (startedAt && !won) {
+        elapsed = performance.now() - startedAt;
+        startedAt = 0;
+        updateHud();
+      }
     } else if (!document.hidden && gameActive && elapsed > 0 && !startedAt && !won) {
       startedAt = performance.now() - elapsed;
     }
