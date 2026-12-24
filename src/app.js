@@ -141,12 +141,31 @@ export function createApp() {
     const avatar = el('menu-avatar');
     if (levelLabel) levelLabel.textContent = t('profile.level', { level: i18n.num(profile.level) });
     if (avatar) avatar.textContent = AVATAR_GLYPHS[cosmetics.avatar] || AVATAR_GLYPHS.default;
-    stats.innerHTML = `
-      <span><b>${i18n.num(totals.done)}</b>/${i18n.num(totals.total)}</span>
-      <span><b>${i18n.num(totals.stars)}</b> ★</span>
-      ${streak ? `<span><b>${i18n.num(streak)}</b> ${t('menu.statStreak', { days: '' }).replace(/\{days\}/, '').trim()}</span>` : ''}
-      <span><b>${i18n.num(achievements.unlocked.length)}</b> ${i18n.lang === 'fa' ? 'نشان' : 'badges'}</span>
-    `;
+
+    const nextIdx = nextLevelIndex();
+    const nextDef = LEVELS[nextIdx];
+    const nextTitle = el('menu-next-title');
+    const nextMeta = el('menu-next-meta');
+    if (nextDef && nextTitle && nextMeta) {
+      const ch = CHAPTERS.find((c) => c.id === nextDef.chapter);
+      const chName = ch ? t(`chapter.${ch.id}.name`, ch.name) : '';
+      nextTitle.textContent = `${i18n.num(nextIdx + 1)}. ${t(`level.${nextDef.id}.name`, nextDef.name)}`;
+      nextMeta.textContent = `${chName} · ${i18n.num(nextDef.w)}×${i18n.num(nextDef.h)} · ${t('game.colours', { n: i18n.num(nextDef.colors) })}`;
+    }
+
+    const menuBar = el('menu-progress-fill');
+    const pct = totals.total ? Math.round((totals.done / totals.total) * 100) : 0;
+    if (menuBar) menuBar.style.transform = `scaleX(${Math.max(0, Math.min(1, pct / 100))})`;
+
+    const items = [
+      `<span><b>${i18n.num(totals.done)}</b>/${i18n.num(totals.total)}</span>`,
+      `<span><b>${i18n.num(totals.stars)}</b> ★</span>`,
+      `<span><b>${i18n.num(achievements.unlocked.length)}</b> ${i18n.lang === 'fa' ? 'نشان' : 'badges'}</span>`,
+    ];
+    if (streak) {
+      items.push(`<span><b>${i18n.num(streak)}</b> ${t('menu.statStreak', { days: '' }).replace(/\{days\}/, '').trim()}</span>`);
+    }
+    stats.innerHTML = items.join('<span class="stat-sep" aria-hidden="true">·</span>');
   }
 
   function nextLevelIndex() {
@@ -162,16 +181,31 @@ export function createApp() {
     const tabs = el('chapter-tabs');
     tabs.innerHTML = '';
     CHAPTERS.forEach((ch) => {
+      const chLevels = LEVELS.filter((def) => def.chapter === ch.id);
+      const chDone = chLevels.filter((def) => store.isLevelDone(def.id)).length;
       const chip = document.createElement('button');
       chip.type = 'button';
       chip.className = `chip chapter-chip chapter-chip--${ch.id}` + (ch.id === chapterId ? ' is-active' : '');
-      chip.textContent = t(`chapter.${ch.id}.name`, ch.name);
+      chip.innerHTML = `<span>${escapeHtml(t(`chapter.${ch.id}.name`, ch.name))}</span><span class="chip__count">${i18n.num(chDone)}/${i18n.num(chLevels.length)}</span>`;
       chip.addEventListener('click', () => renderLevels(ch.id));
       tabs.appendChild(chip);
     });
 
     const chapter = CHAPTERS.find((c) => c.id === chapterId) || CHAPTERS[0];
     el('chapter-note').textContent = t(`chapter.${chapter.id}.blurb`, chapter.blurb);
+
+    const activeLevels = LEVELS.filter((def) => def.chapter === chapterId);
+    const activeDone = activeLevels.filter((def) => store.isLevelDone(def.id)).length;
+    const activeStars = activeLevels.reduce((sum, def) => sum + (store.levelResult(def.id)?.stars || 0), 0);
+    const chStats = el('chapter-stats');
+    if (chStats) {
+      chStats.innerHTML = `<span>${t('levels.chapterProgress', { done: i18n.num(activeDone), total: i18n.num(activeLevels.length) })}</span><span class="stat-sep" aria-hidden="true">·</span><span>${i18n.num(activeStars)} / ${i18n.num(activeLevels.length * 3)} ★</span>`;
+    }
+    const chFill = el('chapter-progress-fill');
+    if (chFill) {
+      const ratio = activeLevels.length ? activeDone / activeLevels.length : 0;
+      chFill.style.transform = `scaleX(${Math.max(0, Math.min(1, ratio))})`;
+    }
 
     const grid = el('level-grid');
     grid.className = `level-grid level-grid--chapter-${chapter.id}`;
@@ -185,7 +219,7 @@ export function createApp() {
       const unlocked = firstOfChapter || i === 0 || store.isLevelDone(LEVELS[i - 1].id);
       cell.className = 'level-cell' + (done ? ' is-done' : '') + (unlocked ? '' : ' is-locked');
       const pips = Array.from({ length: 5 }, (_, k) => `<i class="${k < def.difficulty ? 'on' : ''}"></i>`).join('');
-      cell.innerHTML = `<span class="level-cell__pips">${pips}</span><span>${i18n.num(i + 1)}</span>${
+      cell.innerHTML = `<span class="level-cell__pips">${pips}</span><span class="level-cell__size">${i18n.num(def.w)}×${i18n.num(def.h)}</span><span class="level-cell__num">${i18n.num(i + 1)}</span>${
         done ? `<span class="level-cell__stars">${'★'.repeat(store.levelResult(def.id)?.stars || 1)}</span>` : ''
       }`;
       cell.title = t(`level.${def.id}.name`, def.name);
@@ -201,6 +235,8 @@ export function createApp() {
   }
 
   /* ── game ────────────────────────────────────────── */
+  let gameBaseMeta = '';
+
   function startLevel(index, kind = 'campaign', customDef = null) {
     const def = customDef || LEVELS[index];
     if (!def) return;
@@ -221,10 +257,10 @@ export function createApp() {
     const dailyTier = kind === 'daily' && def.adaptiveTier
       ? ` · ${t('adaptive.tier.' + def.adaptiveTier)}`
       : '';
-    const gameMeta = chapterName
+    gameBaseMeta = (chapterName
       ? `${chapterName} · ${t('game.colours', { n: i18n.num(level.colors) })}`
-      : t('game.colours', { n: i18n.num(level.colors) });
-    el('game-meta').textContent = gameMeta + dailyTier;
+      : t('game.colours', { n: i18n.num(level.colors) })) + dailyTier;
+    el('game-meta').textContent = gameBaseMeta;
     updateHud();
     showScreen('game');
     resizeBoard();
@@ -238,6 +274,28 @@ export function createApp() {
     const redoBtn = document.querySelector('[data-action="redo"]');
     if (undoBtn) undoBtn.disabled = state.history.length === 0;
     if (redoBtn) redoBtn.disabled = state.future.length === 0;
+
+    let playable = 0;
+    let filled = 0;
+    for (let i = 0; i < state.occupancy.length; i++) {
+      if (state.walls[i]) continue;
+      playable++;
+      if (state.occupancy[i] >= 0) filled++;
+    }
+    const fillRatio = playable ? filled / playable : 0;
+    const gameFill = el('game-progress-fill');
+    if (gameFill) {
+      gameFill.style.transform = `scaleX(${Math.max(0, Math.min(1, fillRatio))})`;
+      gameFill.classList.toggle('is-complete', fillRatio >= 1 && won);
+    }
+    let completeStrands = 0;
+    for (let c = 0; c < state.colors; c++) {
+      if (isColorComplete(state, c)) completeStrands++;
+    }
+    const pct = Math.round(fillRatio * 100);
+    const metaText = `${gameBaseMeta} · ${t('game.strands', { done: i18n.num(completeStrands), total: i18n.num(state.colors) })} · ${i18n.num(pct)}%`;
+    const metaEl = el('game-meta');
+    if (metaEl && metaEl.textContent !== metaText) metaEl.textContent = metaText;
   }
 
   function formatTime(ms) {
@@ -563,7 +621,7 @@ export function createApp() {
 
   function updateKnowledgeButton() {
     const button = el('btn-knowledge-assist');
-    if (button) button.disabled = mode !== 'campaign' || !level || level.chapter < 1 || level.chapter > 10 || knowledgeHintUsed;
+    if (button) button.disabled = mode !== 'campaign' || !level || level.chapter < 1 || level.chapter > CHAPTERS.length || knowledgeHintUsed;
   }
 
   function escapeHtml(value) {
@@ -573,7 +631,7 @@ export function createApp() {
   }
 
   function openKnowledgeCategories() {
-    if (!state || !level || mode !== 'campaign' || level.chapter < 1 || level.chapter > 10) {
+    if (!state || !level || mode !== 'campaign' || level.chapter < 1 || level.chapter > CHAPTERS.length) {
       toastMessage('toast.knowledgeUnavailable');
       return;
     }

@@ -89,7 +89,7 @@ function normalizeBackup(backup) {
     if (entry.bestTime != null && (!Number.isFinite(entry.bestTime) || entry.bestTime < 0)) return null;
     if (entry.bestMoves != null && (!Number.isInteger(entry.bestMoves) || entry.bestMoves < 0)) return null;
     if (entry.stars !== undefined && (!Number.isInteger(entry.stars) || entry.stars < 0 || entry.stars > 3)) return null;
-    if (entry.chapter !== undefined && (!Number.isInteger(entry.chapter) || entry.chapter < 1 || entry.chapter > 10)) return null;
+    if (entry.chapter !== undefined && (!Number.isInteger(entry.chapter) || entry.chapter < 1 || entry.chapter > 12)) return null;
     levels[id] = {
       done: entry.done,
       bestTime: entry.bestTime ?? null,
